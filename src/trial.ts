@@ -132,6 +132,7 @@ function buildPrompt(finds: Find[], previousName: string, firstRun: boolean): st
     '- "stepper": 3-6 steps visitor clicks through showing a workflow. Field: steps (array). Best for agents/workflows.',
     '- "tiers": slider across 3-5 tiers showing how output/scale changes. Fields: sliderLabel, tiers (array). Best for models/pricing/scale.',
     "Rules: plain text only in every field. No HTML, no URLs, no markdown, no invented claims beyond the find data. instruction tells the visitor exactly what to do in one sentence.",
+    "Demo copy must be a concrete worked example, never labels describing itself: for before-after, write an actual product hero (specific headline, body and CTA a real landing page would use), not phrases like 'Generic UI' or 'Designed UI'. verdictWhy is one full sentence starting with a capital letter.",
     'Return ONLY valid JSON, no fences: {"name":"exact find title","what":"one line, what it does","verdict":"Try it" or "Watch it" or "Skip it","verdictWhy":"one sentence why","demo":{"kind":"...","instruction":"...", ...kind fields}}',
     "",
     "Finds:",
