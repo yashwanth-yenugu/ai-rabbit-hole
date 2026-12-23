@@ -7,7 +7,8 @@
 
 import { Hono } from "hono";
 import { page } from "./render";
-import { currentDrop, refresh } from "./refresh";
+import { refresh } from "./refresh";
+import { currentDrop, kvStore } from "./store";
 import type { Env } from "./types";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -26,8 +27,7 @@ app.get("/health", async (c) => {
   const drop = await currentDrop(c.env);
   let lastRun: unknown = null;
   try {
-    const raw = c.env.RABBIT_HOLE && (await c.env.RABBIT_HOLE.get("status:last-run"));
-    if (raw) lastRun = JSON.parse(raw);
+    lastRun = await kvStore(c.env.RABBIT_HOLE).lastStatus();
   } catch {
     /* health stays up even if status is unreadable */
   }
