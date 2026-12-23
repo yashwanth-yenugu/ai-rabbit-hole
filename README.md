@@ -109,6 +109,7 @@ So the flow is: change -> push/merge to `main` -> Cloudflare builds
 
 No API keys or secrets are needed in GitHub: Workers Builds uses
 Cloudflare's own GitHub connection and build token.
+(Workers Builds connected 2026-12-23.)
 
 ## Notes
 
