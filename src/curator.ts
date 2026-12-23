@@ -1,8 +1,8 @@
 // Curator adapter: Workers AI behind the Curator interface.
 // Prompt, model fallback, response parsing and validation against the
 // candidate set all live here, so refresh.ts only sees finds or an error.
-// FreeAI was tried first and dropped on 2026-12-23 (timeouts / empty
-// content); Workers AI only, two models for resilience.
+// Two models for resilience: if the first returns empty or invalid
+// output, the second gets the same prompt.
 import type { Candidate, Category, Curator, Env, Find } from "./types";
 import { displayDate } from "./dates";
 
@@ -10,7 +10,7 @@ const AI_MODELS = [
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
   "@cf/meta/llama-3.1-8b-instruct-fp8",
 ];
-export const CATEGORIES: Category[] = ["Skill", "Plugin", "Dev tool", "Model", "Fun"];
+const CATEGORIES: Category[] = ["Skill", "Plugin", "Dev tool", "Model", "Fun"];
 
 function buildPrompt(candidates: Candidate[], isoDate: string): string {
   return [
@@ -25,9 +25,9 @@ function buildPrompt(candidates: Candidate[], isoDate: string): string {
   ].join("\n");
 }
 
-function parseResponse(out: any): any {
+function parseResponse(out: unknown): unknown {
   // Workers AI may return response as a string or an already-parsed object.
-  const resp = typeof out === "string" ? out : out.response;
+  const resp = typeof out === "string" ? out : (out as { response?: unknown })?.response;
   if (resp && typeof resp === "object") return resp;
   const text = String(resp || "");
   if (!text.trim()) throw new Error("empty content");
@@ -35,13 +35,15 @@ function parseResponse(out: any): any {
   return JSON.parse(jsonText.slice(jsonText.indexOf("{"), jsonText.lastIndexOf("}") + 1));
 }
 
-function validate(parsed: any, candidates: Candidate[]): Find[] {
+function validate(parsed: unknown, candidates: Candidate[]): Find[] {
   const allowed = new Map(candidates.map((c) => [c.url, c]));
   const finds: Find[] = [];
-  for (const f of parsed.finds || []) {
-    const cand = allowed.get(f.url);
+  const rawFinds = (parsed as { finds?: unknown[] })?.finds || [];
+  for (const raw of rawFinds) {
+    const f = raw as Record<string, unknown>;
+    const cand = allowed.get(f.url as string);
     if (!cand) continue;
-    if (!CATEGORIES.includes(f.category)) continue;
+    if (!CATEGORIES.includes(f.category as Category)) continue;
     if (!f.hook || !f.why || !f.tryThis) continue;
     finds.push({
       category: f.category as Category,
@@ -66,7 +68,7 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
       const failures: string[] = [];
       for (const model of AI_MODELS) {
         try {
-          const out: any = await ai.run(model as "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+          const out: unknown = await ai.run(model as "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
             messages: [{ role: "user", content: prompt }],
             max_tokens: 4000,
           });
