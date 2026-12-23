@@ -2,10 +2,10 @@
 
 Public site for Yashwanth's side-project lab, served at
 https://futurevest.online (www redirects to the apex). Its audience
-is public, in order: (1) recruiters arriving from LinkedIn, who need
-who he is, his title, proof he builds real things, and contact links
-in seconds; (2) developers browsing the day's AI finds, who need
-scannable, clickable, filterable cards. Identity appears once (the
+is developers browsing the day's AI finds, who need scannable,
+clickable, filterable cards, plus anyone curious who runs this
+personal engineering lab. Copy is framed strictly as a personal
+experiment — no freelance, client or job-seeking framing. Identity appears once (the
 hero); the weekly trial is shown with a real interactive demo,
 never as a bare verdict, and there is no favourites/notes/internal
 language. Contemporary
