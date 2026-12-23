@@ -1,10 +1,9 @@
 // Server-rendered public page for futurevest.online.
 //
-// Audience, in order:
-//   1. Recruiters arriving from LinkedIn — who he is, his title, proof
-//      he builds real things, and how to contact him, in 10 seconds.
-//   2. Developers browsing today's AI finds — scannable, clickable,
-//      filterable cards.
+// Audience: developers browsing today's AI finds — scannable,
+// clickable, filterable cards — plus anyone curious who runs this
+// personal engineering lab and how to reach him. Identity is context,
+// not a pitch: no freelance, client or job-seeking framing anywhere.
 // This is a public product page, not a copy of any private workspace:
 // identity appears once (hero), no favourites/notes/internal language,
 // and every control on the page works (category filter, demo slider,
@@ -438,7 +437,7 @@ footer p { margin: 0; }
   <section class="how">
     <div class="wrap">
       <h2>How this site works</h2>
-      <p class="intro">No CMS, no manual posting, no one pressing publish. A scheduled Cloudflare Worker does the whole run every morning — the same kind of system I build for clients, running in public where you can inspect the output.</p>
+      <p class="intro">No CMS, no manual posting, no one pressing publish. A scheduled Cloudflare Worker does the whole run every morning — a personal engineering experiment running in public, where you can inspect the output and the code behind it.</p>
       <div class="steps">
         <div class="step">
           <span class="num" aria-hidden="true">1</span>
