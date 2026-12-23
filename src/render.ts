@@ -1,8 +1,13 @@
-// Server-rendered page, Hallmark redesign (2026-12-23), Editorial theme:
-// warm white uncoated stock, condensed Bricolage Grotesque heads over
-// Source Serif 4 reading text, heavy ink rule over 1px hairlines, one
-// printer's green, square corners. Content and wiring preserved from
-// the previous design; the system and composition are new.
+// Server-rendered public page for futurevest.online.
+//
+// Audience, in order:
+//   1. Recruiters arriving from LinkedIn — who he is, his title, proof
+//      he builds real things, and how to contact him, in 10 seconds.
+//   2. Developers browsing today's AI finds — scannable, clickable,
+//      filterable cards.
+// This is a public product page, not a copy of any private workspace:
+// identity appears once (hero), there are no verdicts/favourites/notes,
+// and every control on the page works (category filter, links, CTAs).
 import type { Find } from "./types";
 
 const ESCAPES: Record<string, string> = {
@@ -11,217 +16,296 @@ const ESCAPES: Record<string, string> = {
 const esc = (s: unknown): string =>
   String(s).replace(/[&<>"']/g, (c) => ESCAPES[c]);
 
-function row(f: Find, i: number): string {
-  return `<article class="find${f.featured ? " lead" : ""}" data-category="${esc(f.category)}">
-    <p class="find-meta"><span class="no">${String(i + 1).padStart(2, "0")}</span> ${esc(f.category)}${f.featured ? ' <span class="pick">Pick of the drop</span>' : ""}</p>
-    <h2><a href="${esc(f.url)}" rel="noopener" target="_blank">${esc(f.title)}</a></h2>
+const LINKEDIN = "https://in.linkedin.com/in/yashwanth-reddy-yenugu";
+const GITHUB = "https://github.com/yashwanth-yenugu";
+const EMAIL = "hello@futurevest.online";
+
+// One colour per category, used for the dot on each card and filter chip.
+const CATEGORY_COLORS: Record<string, string> = {
+  "Skill": "#7c3aed",
+  "Plugin": "#db2777",
+  "Dev tool": "#2563eb",
+  "Model": "#059669",
+  "Fun": "#d97706",
+};
+const dot = (category: string): string =>
+  `<span class="dot" style="background:${CATEGORY_COLORS[category] ?? "#64748b"}" aria-hidden="true"></span>`;
+
+function card(f: Find): string {
+  return `<article class="card${f.featured ? " featured" : ""}" data-category="${esc(f.category)}">
+    <div class="card-top">
+      <span class="category">${dot(f.category)}${esc(f.category)}</span>
+      ${f.featured ? '<span class="badge">Start here</span>' : `<span class="source">${esc(f.source)}</span>`}
+    </div>
+    <h3><a href="${esc(f.url)}" rel="noopener" target="_blank">${esc(f.title)}<span class="arrow" aria-hidden="true">↗</span></a></h3>
     <p class="hook">${esc(f.hook)}</p>
     <p class="why">${esc(f.why)}</p>
-    <p class="try"><strong>Try this.</strong> ${esc(f.tryThis)}</p>
-    <p class="source">Source: ${esc(f.source)}</p>
+    ${f.tryThis ? `<p class="try"><strong>Try it:</strong> ${esc(f.tryThis)}</p>` : ""}
+    ${f.featured ? `<p class="source">via ${esc(f.source)}</p>` : ""}
   </article>`;
 }
 
 export function page(dropDate: string, finds: Find[]): string {
-  const categories = ["All", ...new Set(finds.map((f) => f.category))];
+  const categories = [...new Set(finds.map((f) => f.category))];
+  const countFor = (c: string) => finds.filter((f) => f.category === c).length;
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The AI Rabbit Hole — Future Vest</title>
-<meta name="description" content="The AI Rabbit Hole by Yashwanth Reddy: a daily drop of new AI skills, plugins, dev tools and models, auto-published every morning from a Cloudflare Worker. Principal Consultant and full-stack developer, Hyderabad.">
+<title>Yashwanth Reddy — Principal Consultant &amp; Full-Stack Developer | Future Vest</title>
+<meta name="description" content="Yashwanth Reddy, Principal Consultant and full-stack developer in Hyderabad. Future Vest is his public lab: The AI Rabbit Hole, a daily drop of new AI skills, plugins, dev tools and models, gathered, curated and published automatically every morning by a Cloudflare Worker he built.">
 <meta name="author" content="Yashwanth Reddy">
-<meta property="og:title" content="The AI Rabbit Hole — Future Vest">
-<meta property="og:description" content="A daily drop of new, innovative and fun things in AI, by full-stack developer Yashwanth Reddy.">
+<meta property="og:title" content="Yashwanth Reddy — Future Vest">
+<meta property="og:description" content="Principal Consultant and full-stack developer, Hyderabad. Daily AI finds, auto-published every morning by a Cloudflare Worker.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://futurevest.online/">
 <link rel="canonical" href="https://futurevest.online/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='32' y='44' font-family='sans-serif' font-size='36' font-weight='700' fill='white' text-anchor='middle'%3EF%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,500..800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"Person","name":"Yashwanth Reddy","jobTitle":"Principal Consultant, Full-Stack Developer","worksFor":{"@type":"Organization","name":"Abjayon"},"address":{"@type":"PostalAddress","addressLocality":"Hyderabad","addressCountry":"IN"},"url":"https://futurevest.online/","sameAs":["https://in.linkedin.com/in/yashwanth-reddy-yenugu","https://github.com/yashwanth-yenugu"],"knowsAbout":["JavaScript","TypeScript","Vue.js","Stencil.js","Angular","Cloudflare Workers","AI agents"]}
+{"@context":"https://schema.org","@type":"Person","name":"Yashwanth Reddy","jobTitle":"Principal Consultant, Full-Stack Developer","worksFor":{"@type":"Organization","name":"Abjayon"},"address":{"@type":"PostalAddress","addressLocality":"Hyderabad","addressCountry":"IN"},"url":"https://futurevest.online/","email":"${EMAIL}","sameAs":["${LINKEDIN}","${GITHUB}"],"knowsAbout":["JavaScript","TypeScript","Vue.js","Stencil.js","Angular","Cloudflare Workers","AI agents"]}
 </script>
 <style>
-/* Hallmark · theme: Editorial · genre: editorial · material: warm white stock, condensed heads, serif reading text, heavy rule over hairlines, one printer's green · redesign of futurevest.online, content and wiring preserved */
-/* Hallmark critique: no eyebrows, no tracked capitals, no middle-dot meta, no pills, no mono labels; labels are the display face a step smaller, sentence case */
 :root {
-  --color-paper: oklch(97% 0.007 86); --color-paper-2: oklch(94% 0.010 86);
-  --color-ink: oklch(16% 0.012 280); --color-ink-2: oklch(29% 0.011 280);
-  --color-muted: oklch(44% 0.010 75);
-  --color-rule: oklch(85% 0.009 85); --color-rule-2: oklch(64% 0.010 80);
-  --color-accent: oklch(45% 0.130 152); --color-accent-ink: oklch(98% 0.005 88);
-  --color-focus: oklch(45% 0.135 152);
-  --font-display: "Bricolage Grotesque", ui-sans-serif, sans-serif;
-  --font-body: "Source Serif 4", ui-serif, Georgia, serif;
-  --rule-hair: 1px; --rule-heavy: 4px;
-  --space-xs: 8px; --space-sm: 14px; --space-md: 22px; --space-lg: 36px; --space-xl: 56px;
-  --dur-short: 160ms; --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --bg: #f8fafc; --surface: #ffffff; --surface-soft: #f1f5f9;
+  --ink: #0f172a; --body: #334155; --muted: #64748b;
+  --line: #e2e8f0; --accent: #2563eb; --accent-dark: #1d4ed8;
+  --accent-soft: #eff6ff; --radius: 16px;
+  --shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 8px 24px -12px rgb(15 23 42 / 0.12);
 }
 * { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
 html, body { overflow-x: clip; }
 body {
-  margin: 0; background: var(--color-paper); color: var(--color-ink-2);
-  font-family: var(--font-body); font-size: 18px; line-height: 1.55;
-  font-optical-sizing: auto; font-variant-numeric: oldstyle-nums;
+  margin: 0; background: var(--bg); color: var(--body);
+  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased;
 }
-.wrap { max-width: 920px; margin: 0 auto; padding: var(--space-lg) var(--space-md) var(--space-xl); }
-h1, h2, h3 {
-  font-family: var(--font-display); font-weight: 800; color: var(--color-ink);
-  font-variation-settings: "wdth" 75, "opsz" 96; letter-spacing: -0.012em;
-  overflow-wrap: break-word; min-width: 0;
-  font-variant-numeric: lining-nums tabular-nums;
-}
-a { color: var(--color-ink); text-decoration-color: var(--color-rule-2); text-underline-offset: 0.2em; transition: text-decoration-color var(--dur-short) var(--ease-out); }
-a:hover { text-decoration-color: var(--color-accent); }
-:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
-::selection { background: color-mix(in oklab, var(--color-accent) 22%, transparent); }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+a { color: var(--accent); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+::selection { background: #bfdbfe; }
 
-.masthead { border-top: var(--rule-heavy) solid var(--color-ink); padding-top: var(--space-md); }
-.masthead-top {
-  display: flex; justify-content: space-between; gap: var(--space-sm); flex-wrap: wrap;
-  font-family: var(--font-display); font-weight: 500; font-size: 15px; color: var(--color-ink);
+/* Header: wordmark + contact links, nothing else. */
+header { background: var(--surface); border-bottom: 1px solid var(--line); }
+.header-inner {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap; padding-top: 16px; padding-bottom: 16px;
 }
-h1 { font-size: clamp(56px, 11vw, 104px); line-height: 0.92; margin: var(--space-sm) 0; }
-.standfirst { font-size: clamp(21px, 3.4vw, 27px); line-height: 1.3; color: var(--color-ink); max-width: 42rem; margin: 0 0 var(--space-sm); }
-.byline { font-size: 17px; max-width: 42rem; margin: 0 0 var(--space-sm); }
-.byline strong { color: var(--color-ink); }
-.dateline {
-  font-family: var(--font-display); font-weight: 500; font-size: 15px; color: var(--color-muted);
-  border-top: var(--rule-hair) solid var(--color-rule); padding-top: var(--space-xs); margin: 0;
+.wordmark { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; color: var(--ink); text-decoration: none; letter-spacing: -0.01em; }
+.wordmark .mark {
+  width: 30px; height: 30px; border-radius: 8px; background: var(--accent);
+  color: #fff; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 17px; font-weight: 800;
 }
+nav.links { display: flex; gap: 4px; flex-wrap: wrap; }
+nav.links a {
+  color: var(--body); text-decoration: none; font-weight: 500; font-size: 15px;
+  padding: 8px 12px; border-radius: 999px;
+}
+nav.links a:hover { background: var(--surface-soft); color: var(--ink); }
 
-.filters { display: flex; gap: var(--space-xs); flex-wrap: wrap; margin: var(--space-lg) 0 var(--space-xs); }
+/* Hero: the one place identity lives. */
+.hero { padding: 64px 0 48px; max-width: 760px; }
+.hero h1 { font-size: clamp(36px, 6vw, 54px); line-height: 1.08; letter-spacing: -0.025em; color: var(--ink); margin: 0 0 12px; font-weight: 800; }
+.hero .role { font-size: clamp(18px, 3vw, 22px); font-weight: 600; color: var(--accent-dark); margin: 0 0 16px; }
+.hero .lede { font-size: 18px; margin: 0 0 28px; }
+.cta { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 32px; }
+.btn {
+  display: inline-flex; align-items: center; min-height: 48px; padding: 0 22px;
+  border-radius: 999px; font-weight: 600; font-size: 16px; text-decoration: none;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+}
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-dark); }
+.btn:not(.primary):hover { border-color: var(--muted); }
+.proof { display: flex; gap: 8px; flex-wrap: wrap; list-style: none; margin: 0; padding: 0; }
+.proof li {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 999px;
+  padding: 6px 14px; font-size: 14px; font-weight: 500; color: var(--body);
+}
+.proof li strong { color: var(--ink); font-weight: 700; }
+.proof .live { color: #059669; font-weight: 700; }
+
+/* Today's finds. */
+section.finds { padding: 8px 0 64px; }
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+.section-head h2 { font-size: 28px; letter-spacing: -0.02em; color: var(--ink); margin: 0; font-weight: 800; }
+.section-head p { margin: 0; color: var(--muted); font-size: 15px; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 24px; }
 .filters button {
-  font-family: var(--font-display); font-weight: 500; font-size: 15px;
-  background: none; border: var(--rule-hair) solid var(--color-rule-2); border-radius: 0;
-  color: var(--color-ink); min-height: 44px; padding: 0 var(--space-sm); cursor: pointer;
-  transition: background-color var(--dur-short) var(--ease-out), color var(--dur-short) var(--ease-out);
+  font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 7px; min-height: 40px;
+  padding: 0 16px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--body);
 }
-.filters button:hover { border-color: var(--color-ink); }
-.filters button[aria-pressed="true"] { background: var(--color-ink); border-color: var(--color-ink); color: var(--color-paper); }
+.filters button:hover { border-color: var(--muted); color: var(--ink); }
+.filters button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+.filters .count { font-weight: 500; opacity: 0.65; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
 
-.find { border-top: var(--rule-hair) solid var(--color-rule); padding: var(--space-md) 0; }
-.find[hidden] { display: none; }
-.find-meta {
-  font-family: var(--font-display); font-weight: 500; font-size: 15px;
-  color: var(--color-muted); margin: 0 0 6px;
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 22px; display: flex; flex-direction: column; box-shadow: var(--shadow);
 }
-.find-meta .no { color: var(--color-ink); font-variant-numeric: lining-nums tabular-nums; }
-.find-meta .pick { background: var(--color-accent); color: var(--color-accent-ink); padding: 1px 8px; margin-left: 6px; }
-.find h2 { font-size: clamp(27px, 4.6vw, 38px); line-height: 1.0; margin: 0 0 var(--space-xs); }
-.find.lead h2 { font-size: clamp(38px, 7vw, 60px); line-height: 0.95; }
-.find h2 a { text-decoration: none; }
-.find h2 a:hover { text-decoration: underline; text-decoration-color: var(--color-accent); text-decoration-thickness: 3px; }
-.hook { font-size: 20px; line-height: 1.4; color: var(--color-ink); margin: 0 0 6px; max-width: 44rem; }
-.why { margin: 0 0 var(--space-xs); max-width: 44rem; }
-.try { margin: 0 0 6px; max-width: 44rem; }
-.try strong { color: var(--color-ink); font-weight: 600; }
-.source { font-family: var(--font-display); font-weight: 500; font-size: 14px; color: var(--color-muted); margin: 0; }
-
-.trial {
-  background: var(--color-paper-2); border-top: var(--rule-heavy) solid var(--color-ink);
-  padding: var(--space-md); margin: var(--space-xl) 0 0;
+.card[hidden] { display: none; }
+.card.featured { grid-column: span 2; border-color: #bfdbfe; background: var(--accent-soft); }
+.card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.category { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; color: var(--ink); }
+.source { font-size: 13px; color: var(--muted); }
+.badge { background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; }
+.card h3 { font-size: 20px; line-height: 1.3; letter-spacing: -0.01em; margin: 0 0 10px; font-weight: 700; overflow-wrap: break-word; }
+.card.featured h3 { font-size: 26px; }
+.card h3 a { color: var(--ink); text-decoration: none; }
+.card h3 a:hover { color: var(--accent-dark); text-decoration: underline; text-underline-offset: 3px; }
+.card h3 .arrow { color: var(--muted); font-size: 0.75em; margin-left: 5px; }
+.hook { margin: 0 0 8px; font-weight: 500; color: var(--ink); }
+.why { margin: 0 0 16px; font-size: 15px; }
+.try {
+  margin: auto 0 0; padding-top: 14px; border-top: 1px solid var(--line);
+  font-size: 14px; color: var(--body);
 }
-.trial h2 { font-size: clamp(30px, 5vw, 42px); line-height: 1.0; margin: 0 0 var(--space-xs); }
-.trial p { margin: 0 0 var(--space-xs); max-width: 44rem; }
-.trial .verdict { font-family: var(--font-display); font-weight: 500; font-size: 15px; color: var(--color-ink); margin: 0; }
+.try strong { color: var(--accent-dark); }
+.card.featured .source { margin: 12px 0 0; }
+.showing { color: var(--muted); font-size: 14px; margin: 20px 0 0; }
 
-.builder { background: var(--color-ink); color: var(--color-paper); margin: var(--space-xl) calc(-1 * var(--space-md)) 0; padding: var(--space-lg) var(--space-md); }
-.builder h2 { color: var(--color-paper); font-size: clamp(36px, 6.5vw, 58px); line-height: 0.95; margin: 0 0 var(--space-sm); }
-.builder p { max-width: 44rem; margin: 0 0 var(--space-md); color: color-mix(in oklab, var(--color-paper) 88%, transparent); }
-.skills { list-style: none; padding: 0; margin: 0 0 var(--space-md); display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
-.skills li {
-  font-family: var(--font-display); font-weight: 500; font-size: 15px;
-  border-top: var(--rule-hair) solid color-mix(in oklab, var(--color-paper) 30%, transparent);
-  padding: var(--space-xs) var(--space-sm) var(--space-xs) 0;
+/* How this site works: the skills proof, stated once. */
+section.how { background: var(--surface); border-top: 1px solid var(--line); padding: 56px 0; }
+section.how h2 { font-size: 28px; letter-spacing: -0.02em; color: var(--ink); margin: 0 0 12px; font-weight: 800; }
+section.how .intro { max-width: 720px; margin: 0 0 32px; font-size: 17px; }
+.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; margin-bottom: 32px; }
+.step { background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
+.step .num {
+  width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 15px; margin-bottom: 14px;
 }
-.proof { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--space-md); margin: 0 0 var(--space-lg); }
-.proof div { border-top: var(--rule-hair) solid color-mix(in oklab, var(--color-paper) 30%, transparent); padding-top: var(--space-sm); }
-.proof strong { display: block; font-family: var(--font-display); font-weight: 800; font-variation-settings: "wdth" 75, "opsz" 96; font-size: 22px; color: var(--color-paper); margin-bottom: 4px; }
-.proof span { font-size: 16px; line-height: 1.5; color: color-mix(in oklab, var(--color-paper) 82%, transparent); }
-.cta { display: flex; gap: var(--space-xs); flex-wrap: wrap; }
-.cta a {
-  font-family: var(--font-display); font-weight: 500; font-size: 16px; text-decoration: none;
-  min-height: 48px; display: inline-flex; align-items: center; padding: 0 var(--space-md);
-  border: var(--rule-hair) solid var(--color-paper); color: var(--color-paper); border-radius: 0;
-  transition: background-color var(--dur-short) var(--ease-out), color var(--dur-short) var(--ease-out);
+.step h3 { margin: 0 0 8px; font-size: 17px; color: var(--ink); font-weight: 700; }
+.step p { margin: 0; font-size: 15px; }
+.tech { display: flex; gap: 8px; flex-wrap: wrap; list-style: none; margin: 0; padding: 0; }
+.tech li { background: var(--surface-soft); border-radius: 999px; padding: 6px 14px; font-size: 14px; font-weight: 600; color: var(--ink); }
+
+footer { padding: 28px 0 36px; color: var(--muted); font-size: 14px; }
+footer p { margin: 0; }
+
+@media (max-width: 900px) {
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card.featured { grid-column: span 2; }
+  .steps { grid-template-columns: minmax(0, 1fr); }
 }
-.cta a.primary { background: var(--color-paper); color: var(--color-ink); }
-.cta a:hover { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-ink); }
-.builder :focus-visible { outline-color: var(--color-paper); }
-
-footer { border-top: var(--rule-heavy) solid var(--color-ink); margin-top: var(--space-xl); padding-top: var(--space-sm); font-size: 16px; }
-footer p { margin: 0 0 4px; }
-
-@media (max-width: 560px) {
-  body { font-size: 17px; }
-  .wrap { padding: var(--space-md) var(--space-sm) var(--space-lg); }
-  .builder { margin-left: calc(-1 * var(--space-sm)); margin-right: calc(-1 * var(--space-sm)); padding: var(--space-md) var(--space-sm); }
-  .skills { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .cta a { flex: 1 1 auto; justify-content: center; }
+@media (max-width: 600px) {
+  .wrap { padding: 0 18px; }
+  .hero { padding: 44px 0 36px; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .card.featured { grid-column: span 1; }
+  .cta .btn { flex: 1 1 auto; justify-content: center; }
+  nav.links a { padding: 8px 9px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
+  html { scroll-behavior: auto; }
 }
 </style>
 </head>
 <body>
-<main class="wrap">
-  <header class="masthead">
-    <div class="masthead-top"><span>Future Vest</span><span>Hyderabad, India</span></div>
-    <h1>The AI Rabbit Hole</h1>
-    <p class="standfirst">A daily drop of new, innovative and occasionally ridiculous things in AI. Agent skills, plugins, dev tools and models worth your curiosity. Not a catalogue. A rabbit hole.</p>
-    <p class="byline">By <strong>Yashwanth Reddy</strong>, Principal Consultant and full-stack developer. This page is my daily proof of work: curated with my AI agent, published automatically every morning. <a href="https://in.linkedin.com/in/yashwanth-reddy-yenugu" rel="noopener" target="_blank">Connect on LinkedIn</a></p>
-    <p class="dateline">Drop of ${esc(dropDate)}, ${finds.length} finds, auto-published daily</p>
-  </header>
+<header>
+  <div class="wrap header-inner">
+    <a class="wordmark" href="/"><span class="mark" aria-hidden="true">F</span>Future Vest</a>
+    <nav class="links" aria-label="Contact">
+      <a href="${LINKEDIN}" rel="noopener" target="_blank">LinkedIn</a>
+      <a href="${GITHUB}" rel="noopener" target="_blank">GitHub</a>
+      <a href="mailto:${EMAIL}">${EMAIL}</a>
+    </nav>
+  </div>
+</header>
 
-  <nav class="filters" aria-label="Filter finds by kind">
-    ${categories.map((c, i) => `<button type="button" data-filter="${esc(c)}" aria-pressed="${i === 0}">${esc(c)}</button>`).join("")}
-  </nav>
+<main>
+  <div class="wrap">
+    <section class="hero">
+      <h1>Yashwanth Reddy</h1>
+      <p class="role">Principal Consultant &amp; Full-Stack Developer, Hyderabad</p>
+      <p class="lede">I build web products with JavaScript and TypeScript — Vue, Stencil and Angular on the front, Cloudflare Workers and AI agents behind them. This site is the proof: it gathers, curates and publishes a fresh drop of AI finds every morning, entirely on its own.</p>
+      <div class="cta">
+        <a class="btn primary" href="${LINKEDIN}" rel="noopener" target="_blank">Connect on LinkedIn</a>
+        <a class="btn" href="#finds">See today&rsquo;s finds</a>
+      </div>
+      <ul class="proof">
+        <li><span class="live">●</span> <strong>Today&rsquo;s drop:</strong> ${esc(dropDate)}</li>
+        <li><strong>${finds.length} finds</strong>, each linked to its source</li>
+        <li>Auto-published this morning — no manual posting</li>
+      </ul>
+    </section>
 
-  <section id="finds">
-    ${finds.map(row).join("\n")}
-  </section>
+    <section class="finds" id="finds">
+      <div class="section-head">
+        <h2>Today&rsquo;s AI finds</h2>
+        <p>New skills, plugins, dev tools and models worth a developer&rsquo;s time.</p>
+      </div>
+      <div class="filters" role="group" aria-label="Filter finds by category">
+        <button type="button" data-filter="All" aria-pressed="true">All <span class="count">${finds.length}</span></button>
+        ${categories.map((c) => `<button type="button" data-filter="${esc(c)}" aria-pressed="false">${dot(c)}${esc(c)} <span class="count">${countFor(c)}</span></button>`).join("\n        ")}
+      </div>
+      <div class="grid">
+        ${finds.map(card).join("\n        ")}
+      </div>
+      <p class="showing" id="showing" aria-live="polite">Showing all ${finds.length} finds.</p>
+    </section>
+  </div>
 
-  <aside class="trial">
-    <h2>Trial of the week: heydamir/unslop</h2>
-    <p>One find a week gets actually tried, not just bookmarked. First trial: the skill that turns AI-looking UI into a designed interface. The before-and-after was immediate, and this page now wears the result. Editorial type, hairline rules, one printer's green, nothing decorative.</p>
-    <p class="verdict">Verdict: keep. New trial every Monday.</p>
-  </aside>
-
-  <section class="builder" id="builder">
-    <h2>Yashwanth Reddy builds for the web, and with AI.</h2>
-    <p>Principal Consultant at Abjayon in Hyderabad, where the day job is full-stack development: client-side JavaScript and TypeScript, Vue and Stencil components, and the unglamorous plumbing that makes products hold together. Future Vest is my side-project lab, and this site is one of its exhibits.</p>
-    <ul class="skills">
-      <li>JavaScript</li><li>TypeScript</li><li>Vue.js</li><li>Stencil.js</li><li>Angular</li>
-      <li>Full-stack development</li><li>Cloudflare Workers</li><li>AI agents and tooling</li><li>Oracle Cloud</li>
-    </ul>
-    <div class="proof">
-      <div><strong>This site, daily</strong><span>A Cloudflare Worker that republishes itself every morning with a fresh, sourced drop of AI finds. No CMS, no manual deploy.</span></div>
-      <div><strong>Edge experiments</strong><span>Fifteen Workers and three Pages projects on Cloudflare, from realtime chat with Durable Objects to LLM routing and image models.</span></div>
-      <div><strong>Agent workflows</strong><span>Daily curation, weekly tool trials with keep-or-skip verdicts, and automation that has to earn its place or get deleted.</span></div>
+  <section class="how">
+    <div class="wrap">
+      <h2>How this site works</h2>
+      <p class="intro">No CMS, no manual posting, no one pressing publish. A scheduled Cloudflare Worker does the whole run every morning — the same kind of system I build for clients, running in public where you can inspect the output.</p>
+      <div class="steps">
+        <div class="step">
+          <span class="num" aria-hidden="true">1</span>
+          <h3>Gather</h3>
+          <p>A cron trigger collects fresh candidates from GitHub, Hacker News, Hugging Face and DEV — new agent skills, plugins, dev tools and models.</p>
+        </div>
+        <div class="step">
+          <span class="num" aria-hidden="true">2</span>
+          <h3>Curate</h3>
+          <p>Workers AI picks the finds worth your time and writes the summaries. Every published link is validated against the gathered candidates, so nothing is invented.</p>
+        </div>
+        <div class="step">
+          <span class="num" aria-hidden="true">3</span>
+          <h3>Publish</h3>
+          <p>The drop is stored in KV and served from the edge. If a run ever fails, yesterday&rsquo;s drop stays up — the page never goes blank.</p>
+        </div>
+      </div>
+      <ul class="tech">
+        <li>TypeScript</li><li>Hono</li><li>Cloudflare Workers</li><li>Workers AI</li>
+        <li>KV</li><li>Cron Triggers</li><li>Vue</li><li>Stencil</li><li>Angular</li>
+      </ul>
     </div>
-    <div class="cta">
-      <a class="primary" href="https://in.linkedin.com/in/yashwanth-reddy-yenugu" rel="noopener" target="_blank">Connect on LinkedIn</a>
-      <a href="https://github.com/yashwanth-yenugu" rel="noopener" target="_blank">GitHub</a>
-      <a href="mailto:hello@futurevest.online">hello@futurevest.online</a>
-    </div>
   </section>
-
-  <footer>
-    <p>futurevest.online is Yashwanth Reddy's side-project front door, served from the edge by a Cloudflare Worker and republished every morning.</p>
-    <p>Finds link to their sources. Star counts as reported on the drop date.</p>
-  </footer>
 </main>
+
+<footer>
+  <div class="wrap">
+    <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date.</p>
+  </div>
+</footer>
+
 <script>
+  // Category filter: plain client-side show/hide, no framework.
   const buttons = document.querySelectorAll("[data-filter]");
-  const finds = document.querySelectorAll(".find");
+  const cards = document.querySelectorAll(".card[data-category]");
+  const showing = document.getElementById("showing");
   buttons.forEach((b) => b.addEventListener("click", () => {
     buttons.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     const f = b.dataset.filter;
-    finds.forEach((el) => { el.hidden = f !== "All" && el.dataset.category !== f; });
+    let visible = 0;
+    cards.forEach((el) => {
+      el.hidden = f !== "All" && el.dataset.category !== f;
+      if (!el.hidden) visible++;
+    });
+    showing.textContent = f === "All"
+      ? "Showing all " + visible + " finds."
+      : "Showing " + visible + " " + f + (visible === 1 ? " find." : " finds.");
   }));
 </script>
 </body>

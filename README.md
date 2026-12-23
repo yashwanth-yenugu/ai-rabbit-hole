@@ -1,12 +1,15 @@
 # futurevest-rabbit-hole
 
-Public edition of The AI Rabbit Hole and Yashwanth's skills showcase,
-served at https://futurevest.online (www redirects to the apex).
-Hallmark Editorial theme (redesigned 2026-12-23): warm white stock,
-condensed Bricolage Grotesque heads over Source Serif 4 reading text,
-heavy ink rule over hairlines, one printer's green, square corners. The masthead byline, LinkedIn links, builder showcase,
-trial panel and footer are permanent page furniture; the showcase
-exists to bring in recruiter leads.
+Public site for Yashwanth's side-project lab, served at
+https://futurevest.online (www redirects to the apex). Its audience
+is public, in order: (1) recruiters arriving from LinkedIn, who need
+who he is, his title, proof he builds real things, and contact links
+in seconds; (2) developers browsing the day's AI finds, who need
+scannable, clickable, filterable cards. Identity appears once (the
+hero); there is deliberately no trial/verdict/favourites content —
+that belongs to private tooling, not a public page. Contemporary
+product design: Inter, soft cards, one blue accent, category dots,
+working client-side category filter.
 
 ## Stack
 
@@ -53,7 +56,8 @@ src/sources.ts   candidate source adapters (GitHub, HN, HF, DEV)
 src/curator.ts   Workers AI curator adapter (prompt, fallback, validation)
 src/store.ts     KV drop-store adapter (owns key naming) + seed fallback
 src/dates.ts     IST date helpers
-src/render.ts    server-rendered HTML page (Hallmark Editorial)
+src/render.ts    server-rendered public page (hero, filterable
+                 find cards, how-it-works proof section)
 src/seed.ts      fallback seed drop
 src/types.ts     Env bindings, shared types, adapter interfaces
 scripts/test-local.mjs   full-chain local test (mocked KV/AI)
