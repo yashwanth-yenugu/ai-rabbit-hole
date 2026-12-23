@@ -19,6 +19,55 @@ async function getJson(url: string): Promise<unknown> {
   return res.json();
 }
 
+// README grounding: intro paragraph + first install/quickstart
+// snippet, so the curator's "Try it" line can be concrete instead
+// of invented. Best-effort with a short timeout; a failed fetch
+// leaves the candidate usable without it.
+const INSTALL_LINE = /^\s*(\$\s*)?(npm|pnpm|yarn|bun|npx|pip|pipx|uv|cargo|brew|go install|docker|git clone|curl)\b/;
+
+export function extractReadme(md: string): { readmeIntro?: string; install?: string } {
+  const lines = md.split("\n");
+  const intro: string[] = [];
+  let inFence = false;
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    const t = line.trim();
+    if (!t || t.startsWith("#") || t.startsWith("![") || t.startsWith("[![") ||
+        t.startsWith("<") || t.startsWith("|") || t.startsWith(">") ||
+        /^[-=*_]{3,}$/.test(t)) continue;
+    intro.push(t.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, ""));
+    if (intro.join(" ").length > 360) break;
+  }
+  let install: string | undefined;
+  const blocks = md.match(/```[^\n]*\n([\s\S]*?)```/g) || [];
+  for (const block of blocks) {
+    const body = block.replace(/```[^\n]*\n/, "").replace(/```\s*$/, "");
+    const cmd = body.split("\n").map((l) => l.trim()).filter((l) => INSTALL_LINE.test(l));
+    if (cmd.length) { install = cmd.slice(0, 3).join(" && ").slice(0, 220); break; }
+  }
+  if (!install) {
+    const line = lines.map((l) => l.trim()).find((l) => INSTALL_LINE.test(l));
+    if (line) install = line.replace(/^\$\s*/, "").slice(0, 220);
+  }
+  return {
+    ...(intro.length ? { readmeIntro: intro.join(" ").slice(0, 400) } : {}),
+    ...(install ? { install } : {}),
+  };
+}
+
+async function enrich(candidates: Candidate[], readmeUrl: (c: Candidate) => string, limit: number): Promise<Candidate[]> {
+  await Promise.allSettled(candidates.slice(0, limit).map(async (c) => {
+    const res = await fetch(readmeUrl(c), {
+      headers: { "user-agent": "futurevest.online rabbit-hole" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return;
+    Object.assign(c, extractReadme((await res.text()).slice(0, 60000)));
+  }));
+  return candidates;
+}
+
 const githubSource: CandidateSource = {
   name: "github",
   async gather(now) {
@@ -35,7 +84,7 @@ const githubSource: CandidateSource = {
         description: str(r.description),
       });
     }
-    return out;
+    return enrich(out, (c) => `https://raw.githubusercontent.com/${c.title}/HEAD/README.md`, 14);
   },
 };
 
@@ -58,11 +107,12 @@ const huggingFaceSource: CandidateSource = {
   name: "hugging-face",
   async gather() {
     const data = await getJson("https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=12");
-    return asArray(data).map((m) => ({
+    const models = asArray(data).map((m) => ({
       title: str(m.id), url: "https://huggingface.co/" + str(m.id), source: "huggingface.co",
       signal: `trending on Hugging Face${m.pipeline_tag ? ", " + str(m.pipeline_tag) : ""}, ${num(m.likes)} likes, ${num(m.downloads)} downloads`,
       description: "",
     }));
+    return enrich(models, (c) => `https://huggingface.co/${c.title}/raw/main/README.md`, 8);
   },
 };
 
