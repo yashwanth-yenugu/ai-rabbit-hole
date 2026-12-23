@@ -95,36 +95,20 @@ Do not deploy curation changes without `npm test` passing.
 ## CI/CD — no direct deploys
 
 **Never deploy directly to Cloudflare** (`cf deploy` from a laptop,
-dashboard edits, script API uploads). All deploys go through
-GitHub Actions (`.github/workflows/deploy.yml`):
+dashboard edits, script API uploads). Deploys go through
+**Cloudflare Workers Builds**, connected to this GitHub repository:
 
-- **Pull request:** `npm ci`, typecheck, test. No deploy.
-- **Push to `main`** (or manual *Run workflow* on `main`): checks,
-  then `cf deploy` to production.
+- **Push to `main`:** Cloudflare builds the repo, runs
+  `npm run typecheck && npm test`, then deploys with
+  `npx cf deploy --force`.
+- Build settings live in the Cloudflare dashboard under the Worker's
+  *Settings -> Builds* (production branch `main`, root directory `/`).
 
-So the flow is: branch -> PR (checks) -> merge to `main` -> live.
+So the flow is: change -> push/merge to `main` -> Cloudflare builds
+-> live. Verify https://futurevest.online/health after a deploy.
 
-### One-time setup
-
-1. Create the GitHub repository and push this project to it.
-2. Create a Cloudflare API token: Cloudflare dashboard ->
-   *My Profile -> API Tokens -> Create Token*. Use the
-   **"Edit Cloudflare Workers"** template (Workers Scripts edit,
-   Workers KV Storage edit, account/zone read as the template
-   sets), scoped to your account and the `futurevest.online`
-   zone. Copy the token once; it is shown only at creation.
-3. In the GitHub repo: *Settings -> Secrets and variables ->
-   Actions -> New repository secret*, add:
-   - `CLOUDFLARE_API_TOKEN` — the token from step 2.
-   - `CLOUDFLARE_ACCOUNT_ID` — your account ID, shown in the
-     Cloudflare dashboard URL / account home page.
-4. Push to `main` (or run the workflow manually) and watch the
-   Actions tab. Verify https://futurevest.online/health after.
-
-Secret values live only in GitHub Actions secrets and Cloudflare.
-Never commit them, paste them in chat, or put them in `.env` files
-that leave your machine (`.gitignore` already excludes `.env` and
-`.dev.vars`).
+No API keys or secrets are needed in GitHub: Workers Builds uses
+Cloudflare's own GitHub connection and build token.
 
 ## Notes
 
