@@ -34,6 +34,10 @@ export interface Candidate {
   source: string;
   signal: string;
   description: string;
+  // Optional grounding for the curator prompt, fetched from the
+  // candidate's own README/model card. Truncated; absent on failure.
+  readmeIntro?: string;
+  install?: string;
 }
 
 export interface RefreshStatus {
