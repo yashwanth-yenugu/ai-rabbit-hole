@@ -88,4 +88,8 @@ export interface Trial {
   model?: string;
   seed?: boolean;
   promptVersion?: number;
+  // Honesty label: whether generation followed the tool's own
+  // published instructions (fetched README/SKILL.md) or only its
+  // listing. The tool itself is never run by the Worker.
+  instructionsSource?: "tool-instructions" | "listing-only";
 }
