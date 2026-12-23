@@ -45,3 +45,23 @@ export interface RefreshStatus {
   model?: string;
   error?: string;
 }
+
+// --- Adapter seams for the refresh module (see refresh.ts) ---
+// The interface is the test surface: production wires real adapters
+// (public APIs, Workers AI, KV); tests wire fakes.
+
+export interface CandidateSource {
+  name: string;
+  gather(now: Date): Promise<Candidate[]>;
+}
+
+export interface Curator {
+  curate(candidates: Candidate[], isoDate: string): Promise<{ finds: Find[]; model: string }>;
+}
+
+export interface DropStore {
+  latest(): Promise<Drop | null>;
+  publish(drop: Drop): Promise<void>;
+  recordStatus(status: RefreshStatus): Promise<void>;
+  lastStatus(): Promise<RefreshStatus | null>;
+}
