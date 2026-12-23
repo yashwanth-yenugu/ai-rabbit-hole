@@ -85,6 +85,43 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
   assertEq(calls === 2 && model.includes("8b"), "AI fallback to second model");
   assertEq(finds.length === 12 && finds[0].featured, "validation filters invented finds");
 }
+// --- Weekly trial pipeline: generation, validation, staleness ---
+import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial } from "../src/trial.ts";
+{
+  // Malicious / oversized / malformed specs are rejected.
+  const bad = [
+    { kind: "before-after", instruction: "x", beforeTitle: "<script>alert(1)</script>", beforeBody: "b", beforeCta: "c", afterTitle: "a", afterBody: "b", afterCta: "c" },
+    { kind: "playground", instruction: "x", inputLabel: "i", sample: "see https://evil.example", transform: "slugify", outputLabel: "o" },
+    { kind: "quiz", instruction: "x", question: "q", options: ["a", "b"], answerIndex: 5, explanation: "e" },
+    { kind: "stepper", instruction: "x".repeat(7000), steps: ["a", "b"] },
+    { kind: "eval-this", instruction: "x" },
+  ];
+  for (const spec of bad) {
+    let threw = false;
+    try { validateDemoSpec(spec); } catch { threw = true; }
+    assertEq(threw, "rejects bad demo spec: " + spec.kind);
+  }
+  // Staleness: seed/missing/fresh/old.
+  assertEq(isStale(null, new Date()), "missing trial stale");
+  assertEq(isStale(SEED_TRIAL, new Date()), "seed trial stale (triggers first AI demo)");
+  assertEq(!isStale({ ...SEED_TRIAL, seed: false, generatedAt: new Date().toISOString() }, new Date()), "fresh trial not stale");
+  assertEq(isStale({ ...SEED_TRIAL, seed: false, generatedAt: "2026-12-01T00:00:00Z" }, new Date("2026-12-23T00:00:00Z")), "old trial stale");
+
+  // Generation with fake AI + KV: first run targets unslop, stores spec.
+  const kvMap = new Map();
+  const fakeKv = { get: async (k) => kvMap.get(k) ?? null, put: async (k, v) => kvMap.set(k, v) };
+  const fakeAi = { run: async () => ({ response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag it and see.", demo: { kind: "before-after", instruction: "Drag the slider.", beforeTitle: "Supercharge!", beforeBody: "Revolutionary platform.", beforeCta: "Get Started", afterTitle: "Ship the work.", afterBody: "Tasks and docs in one place.", afterCta: "Start free" } } }) };
+  const trial = await generateTrial({ ai: fakeAi, kv: fakeKv, finds: async () => [] });
+  assertEq(trial.name === "heydamir/unslop" && trial.verdictBy === "yashwanth", "first trial is unslop with his verdict");
+  const stored = await readTrial(fakeKv);
+  assertEq(stored && stored.demo.kind === "before-after", "trial stored and re-validated from KV");
+  // AI returning garbage keeps previous trial (generate throws).
+  const badAi = { run: async () => ({ response: { name: "x", what: "w", verdictWhy: "v", demo: { kind: "nope", instruction: "i" } } }) };
+  let threw = false;
+  try { await generateTrial({ ai: badAi, kv: fakeKv, finds: async () => [{ title: "x", url: "https://example.com", hook: "h", why: "w" }] }); } catch { threw = true; }
+  assertEq(threw, "garbage generation throws");
+  assertEq((await readTrial(fakeKv)).name === "heydamir/unslop", "previous trial survives failed generation");
+}
 console.log("INTERFACE TESTS PASSED");
 
 
@@ -100,6 +137,9 @@ const env = {
       console.log("Workers AI mock called:", model, "prompt chars:", input.messages[0].content.length);
       // Echo back a valid drop built from the first candidates in the prompt
       const prompt = input.messages[0].content;
+      if (prompt.includes("weekly trial demo")) {
+        return { response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag the slider and judge.", demo: { kind: "before-after", instruction: "Drag the slider to reveal the redesign.", beforeTitle: "Supercharge Your Workflow!", beforeBody: "Revolutionary all-in-one platform.", beforeCta: "Get Started Free", afterTitle: "Ship the work, skip the busywork.", afterBody: "Tasks, docs and decisions in one place.", afterCta: "Start free" } } };
+      }
       const candidates = JSON.parse(prompt.slice(prompt.indexOf("Candidates:\n") + 12));
       console.log("candidates in prompt:", candidates.length);
       const finds = candidates.slice(0, 12).map((c, i) => ({
@@ -143,6 +183,9 @@ assert(missing.status === 404, "unknown path 404");
 assert(html.includes("Trial of the week"), "trial section present");
 assert(html.includes('id="demo-slider"') && html.includes('id="demo-after"'), "interactive unslop demo rendered");
 assert(html.includes("heydamir/unslop"), "trial names the skill");
+assert(html.includes("demo built by Workers AI"), "trial labelled AI-built");
+const storedTrial = JSON.parse(kv.get("trial:latest") || "null");
+assert(storedTrial && storedTrial.demo.kind === "before-after", "scheduled run generated trial demo into KV");
 assert(html.includes('data-filter="All"') && html.includes('id="showing"'), "category filter rendered");
 assert((html.match(/<h1>Yashwanth Reddy<\/h1>/g) || []).length === 1, "identity hero exactly once");
 assert(html.includes("How this site works"), "how-it-works section present");

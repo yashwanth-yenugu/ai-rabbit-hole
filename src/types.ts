@@ -65,3 +65,26 @@ export interface DropStore {
   recordStatus(status: RefreshStatus): Promise<void>;
   lastStatus(): Promise<RefreshStatus | null>;
 }
+
+// --- Weekly trial (see trial.ts) ---
+// DemoSpec is structured data from Workers AI, validated in trial.ts
+// and rendered by trusted templates in render.ts. Never raw code.
+export type DemoSpec =
+  | { kind: "before-after"; instruction: string; beforeTitle: string; beforeBody: string; beforeCta: string; afterTitle: string; afterBody: string; afterCta: string }
+  | { kind: "playground"; instruction: string; inputLabel: string; sample: string; transform: "slugify" | "word-count" | "reverse-words" | "title-case" | "shout" | "reading-time"; outputLabel: string }
+  | { kind: "quiz"; instruction: string; question: string; options: string[]; answerIndex: number; explanation: string }
+  | { kind: "stepper"; instruction: string; steps: string[] }
+  | { kind: "tiers"; instruction: string; sliderLabel: string; tiers: string[] };
+
+export interface Trial {
+  name: string;
+  url: string;
+  what: string;
+  verdict: string;
+  verdictBy: "yashwanth" | "workers-ai";
+  verdictWhy?: string;
+  demo: DemoSpec;
+  generatedAt: string;
+  model?: string;
+  seed?: boolean;
+}

@@ -6,9 +6,9 @@ is public, in order: (1) recruiters arriving from LinkedIn, who need
 who he is, his title, proof he builds real things, and contact links
 in seconds; (2) developers browsing the day's AI finds, who need
 scannable, clickable, filterable cards. Identity appears once (the
-hero); the weekly trial is shown with a real interactive demo
-(currently the unslop before/after slider), never as a bare verdict,
-and there is no favourites/notes/internal language. Contemporary
+hero); the weekly trial is shown with a real interactive demo,
+never as a bare verdict, and there is no favourites/notes/internal
+language. Contemporary
 product design: Inter, soft cards, one blue accent, category dots,
 working client-side category filter.
 
@@ -44,6 +44,21 @@ The Worker is fully autonomous: no agent, CMS or manual publish
 step. If a run fails, the previous drop stays up and `/health`
 reports the error in `lastRun`.
 
+**Weekly trial demo — also autonomous.** Nobody builds or deploys
+the trial section weekly. After each daily refresh, the scheduled
+handler checks the stored trial in KV (`trial:latest`); if it is
+missing or over a week old, Workers AI picks a find from the
+current drop and generates an interactive demo as a structured
+JSON spec (one of five kinds: before-after slider, text playground,
+quiz, workflow stepper, tier slider). The spec is validated —
+plain text only, length-capped, no HTML/URLs — then stored in KV;
+the page renders it with trusted templates, so AI output is words,
+never code. A failed/invalid generation keeps the previous demo
+and logs `trial:status`. Page loads also trigger generation in the
+background when stale, gated by a KV attempt timestamp so it
+cannot loop. First trial was heydamir/unslop (Yashwanth's pick and
+verdict); later verdicts are labelled as the AI pipeline's.
+
 Routes: `/` (page), `/api/finds` (JSON), `/health` (JSON),
 www -> apex 301.
 
@@ -58,7 +73,9 @@ src/curator.ts   Workers AI curator adapter (prompt, fallback, validation)
 src/store.ts     KV drop-store adapter (owns key naming) + seed fallback
 src/dates.ts     IST date helpers
 src/render.ts    server-rendered public page (hero, filterable
-                 find cards, how-it-works proof section)
+                 find cards, trial demo templates, how-it-works)
+src/trial.ts     weekly trial: AI demo-spec generation, validation,
+                 KV storage, staleness/self-healing trigger
 src/seed.ts      fallback seed drop
 src/types.ts     Env bindings, shared types, adapter interfaces
 scripts/test-local.mjs   full-chain local test (mocked KV/AI)
