@@ -266,10 +266,19 @@ export async function maybeRefreshTrial(
   const trial = await readTrial(env.RABBIT_HOLE);
   if (!isStale(trial, now)) return "fresh";
   if (!opts.force) {
-    const last = await env.RABBIT_HOLE.get("trial:attempt");
-    if (last && now.getTime() - Date.parse(last) < ATTEMPT_GATE_MS) return "gated";
+    // Gate is per prompt version: a version bump must regenerate
+    // promptly, not wait out the previous version's attempt gate.
+    const lastRaw = await env.RABBIT_HOLE.get("trial:attempt");
+    let lastAt = "", lastVersion = 1;
+    try {
+      const parsed = JSON.parse(lastRaw ?? "");
+      lastAt = parsed.at ?? ""; lastVersion = parsed.version ?? 1;
+    } catch { lastAt = lastRaw ?? ""; }
+    if (lastVersion >= DEMO_PROMPT_VERSION && lastAt
+      && now.getTime() - Date.parse(lastAt) < ATTEMPT_GATE_MS) return "gated";
   }
-  await env.RABBIT_HOLE.put("trial:attempt", now.toISOString());
+  await env.RABBIT_HOLE.put("trial:attempt",
+    JSON.stringify({ at: now.toISOString(), version: DEMO_PROMPT_VERSION }));
   try {
     await generateTrial({
       ai: env.AI ?? null,
