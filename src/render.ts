@@ -10,24 +10,13 @@
 // and every control on the page works (category filter, demo slider,
 // links, CTAs). The weekly trial is shown WITH its demo, never as a
 // bare verdict a visitor cannot inspect.
-import type { Find } from "./types";
+import type { DemoSpec, Find, Trial } from "./types";
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 };
 const esc = (s: unknown): string =>
   String(s).replace(/[&<>"']/g, (c) => ESCAPES[c]);
-
-// Current weekly trial. Shape mirrors what a KV-stored trial would
-// carry; the demo itself is hand-built markup (see trialSection) —
-// arbitrary AI-generated code is never executed on this public page.
-const CURRENT_TRIAL = {
-  name: "heydamir/unslop",
-  url: "https://github.com/heydamir/unslop",
-  what: "A skill for coding agents that turns generic AI-looking UI into a designed interface.",
-  verdict: "Keep",
-  verdictWhy: "The before-and-after is immediate — drag the slider and judge for yourself.",
-};
 
 const LINKEDIN = "https://in.linkedin.com/in/yashwanth-reddy-yenugu";
 const GITHUB = "https://github.com/yashwanth-yenugu";
@@ -58,7 +47,94 @@ function card(f: Find): string {
   </article>`;
 }
 
-export function page(dropDate: string, finds: Find[]): string {
+
+// Trusted templates for AI-generated demo specs. Every field is
+// escaped; the AI supplies words, never markup or code.
+function demoHtml(demo: DemoSpec): string {
+  switch (demo.kind) {
+    case "before-after":
+      return `<div class="demo" id="trial-demo">
+          <span class="demo-label before">Before</span>
+          <span class="demo-label after">After</span>
+          <div class="demo-panel slop" aria-hidden="true">
+            <span class="pill">New &amp; Improved</span>
+            <h3>${esc(demo.beforeTitle)}</h3>
+            <p>${esc(demo.beforeBody)}</p>
+            <span class="slop-btn">${esc(demo.beforeCta)}</span><span class="slop-btn2">Learn More</span>
+          </div>
+          <div class="demo-panel clean demo-after" id="demo-after" aria-hidden="true">
+            <h3>${esc(demo.afterTitle)}</h3>
+            <p>${esc(demo.afterBody)}</p>
+            <span class="clean-btn">${esc(demo.afterCta)}</span>
+          </div>
+          <div class="demo-divider" id="demo-divider" aria-hidden="true"></div>
+        </div>
+        <div class="demo-controls">
+          <label for="demo-slider">Compare</label>
+          <input type="range" id="demo-slider" min="0" max="100" value="50" aria-label="Reveal the after panel">
+          <span class="hint">${esc(demo.instruction)}</span>
+        </div>`;
+    case "playground":
+      return `<div class="demo-box">
+          <label class="demo-field-label" for="demo-input">${esc(demo.inputLabel)}</label>
+          <textarea id="demo-input" rows="3" data-transform="${esc(demo.transform)}">${esc(demo.sample)}</textarea>
+          <p class="demo-field-label">${esc(demo.outputLabel)}</p>
+          <output id="demo-output" class="demo-output" aria-live="polite"></output>
+          <p class="hint">${esc(demo.instruction)}</p>
+        </div>`;
+    case "quiz":
+      return `<div class="demo-box">
+          <p class="quiz-q">${esc(demo.question)}</p>
+          <div class="quiz-options">
+            ${demo.options.map((o, i) => `<button type="button" class="quiz-option" data-quiz="${i}">${esc(o)}</button>`).join("")}
+          </div>
+          <p class="quiz-result" id="quiz-result" aria-live="polite" hidden></p>
+          <p class="hint">${esc(demo.instruction)}</p>
+        </div>
+        <script>window.__quizAnswer=${demo.answerIndex};window.__quizWhy=${JSON.stringify(demo.explanation)};</script>`;
+    case "stepper":
+      return `<div class="demo-box">
+          <ol class="steps-list">
+            ${demo.steps.map((st, i) => `<li class="step-item" data-step="${i}"${i > 0 ? " hidden" : ""}><span class="num" aria-hidden="true">${i + 1}</span><span>${esc(st)}</span></li>`).join("")}
+          </ol>
+          <div class="demo-controls">
+            <button type="button" class="btn" id="step-next">Next step</button>
+            <button type="button" class="btn" id="step-reset" hidden>Start over</button>
+            <span class="hint">${esc(demo.instruction)}</span>
+          </div>
+        </div>`;
+    case "tiers":
+      return `<div class="demo-box">
+          <label class="demo-field-label" for="demo-tiers">${esc(demo.sliderLabel)}</label>
+          <input type="range" id="demo-tiers" min="0" max="${demo.tiers.length - 1}" step="1" value="0" aria-label="${esc(demo.sliderLabel)}">
+          <output id="tiers-output" class="demo-output" aria-live="polite">${esc(demo.tiers[0])}</output>
+          <p class="hint">${esc(demo.instruction)}</p>
+        </div>
+        <script>window.__tiers=${JSON.stringify(demo.tiers)};</script>`;
+  }
+}
+
+function trialSection(trial: Trial): string {
+  const builtBy = trial.seed
+    ? "Demo built by Workers AI, refreshed weekly"
+    : "This week's trial — demo built by Workers AI";
+  const verdictLine = trial.verdictBy === "yashwanth"
+    ? `Verdict: ${esc(trial.verdict)}`
+    : `AI pipeline verdict: ${esc(trial.verdict)}`;
+  return `<section class="trial" id="trial">
+      <div class="trial-card">
+        <div class="trial-head">
+          <h2>Trial of the week</h2>
+          <span class="verdict">${verdictLine}</span>
+        </div>
+        <p class="what"><a href="${esc(trial.url)}" rel="noopener" target="_blank">${esc(trial.name)}</a> — ${esc(trial.what)}</p>
+        <p class="why-verdict">One AI find a week gets tried here, not just listed.${trial.verdictWhy ? " " + esc(trial.verdictWhy) : ""} <span class="built-by">${builtBy} — nobody deploys this section by hand.</span></p>
+        ${demoHtml(trial.demo)}
+      </div>
+    </section>`;
+}
+
+export function page(dropDate: string, finds: Find[], trial: Trial): string {
   const categories = [...new Set(finds.map((f) => f.category))];
   const countFor = (c: string) => finds.filter((f) => f.category === c).length;
   return `<!doctype html>
@@ -80,17 +156,60 @@ export function page(dropDate: string, finds: Find[]): string {
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"Person","name":"Yashwanth Reddy","jobTitle":"Principal Consultant, Full-Stack Developer","worksFor":{"@type":"Organization","name":"Abjayon"},"address":{"@type":"PostalAddress","addressLocality":"Hyderabad","addressCountry":"IN"},"url":"https://futurevest.online/","email":"${EMAIL}","sameAs":["${LINKEDIN}","${GITHUB}"],"knowsAbout":["JavaScript","TypeScript","Vue.js","Stencil.js","Angular","Cloudflare Workers","AI agents"]}
-  // Unslop demo slider: clip the "after" panel and move the divider.
+  // Trial demo interactions. Specs come from Workers AI via KV;
+  // behaviour here is fixed, trusted code for each demo kind.
   const slider = document.getElementById("demo-slider");
-  const after = document.getElementById("demo-after");
-  const divider = document.getElementById("demo-divider");
-  if (slider && after && divider) {
+  if (slider) {
+    const after = document.getElementById("demo-after");
+    const divider = document.getElementById("demo-divider");
     const apply = () => {
       after.style.clipPath = "inset(0 0 0 " + slider.value + "%)";
       divider.style.left = slider.value + "%";
     };
-    slider.addEventListener("input", apply);
-    apply();
+    slider.addEventListener("input", apply); apply();
+  }
+  const input = document.getElementById("demo-input");
+  if (input) {
+    const out = document.getElementById("demo-output");
+    const transforms = {
+      "slugify": (t) => t.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+      "word-count": (t) => { const w = t.trim() ? t.trim().split(/\s+/).length : 0; return w + (w === 1 ? " word" : " words") + ", " + t.length + " characters"; },
+      "reverse-words": (t) => t.trim().split(/\s+/).reverse().join(" "),
+      "title-case": (t) => t.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()),
+      "shout": (t) => t.toUpperCase() + (t.trim() ? "!" : ""),
+      "reading-time": (t) => { const w = t.trim() ? t.trim().split(/\s+/).length : 0; return Math.max(1, Math.round(w / 200 * 60)) + " seconds to read (" + w + " words)"; },
+    };
+    const run = () => { out.textContent = (transforms[input.dataset.transform] || ((t) => t))(input.value); };
+    input.addEventListener("input", run); run();
+  }
+  document.querySelectorAll("[data-quiz]").forEach((b) => b.addEventListener("click", () => {
+    const picked = Number(b.dataset.quiz);
+    const result = document.getElementById("quiz-result");
+    document.querySelectorAll("[data-quiz]").forEach((x) => {
+      x.classList.toggle("right", Number(x.dataset.quiz) === window.__quizAnswer);
+      x.classList.toggle("wrong", x === b && picked !== window.__quizAnswer);
+    });
+    result.hidden = false;
+    result.textContent = (picked === window.__quizAnswer ? "Correct. " : "Not quite. ") + window.__quizWhy;
+  }));
+  const stepNext = document.getElementById("step-next");
+  if (stepNext) {
+    const items = document.querySelectorAll(".step-item");
+    const reset = document.getElementById("step-reset");
+    let shown = 1;
+    stepNext.addEventListener("click", () => {
+      if (shown < items.length) items[shown++].hidden = false;
+      if (shown >= items.length) { stepNext.hidden = true; reset.hidden = false; }
+    });
+    reset.addEventListener("click", () => {
+      items.forEach((el, i) => { el.hidden = i > 0; });
+      shown = 1; stepNext.hidden = false; reset.hidden = true;
+    });
+  }
+  const tiers = document.getElementById("demo-tiers");
+  if (tiers) {
+    const out = document.getElementById("tiers-output");
+    tiers.addEventListener("input", () => { out.textContent = window.__tiers[Number(tiers.value)]; });
   }
 </script>
 <style>
@@ -238,6 +357,25 @@ section.trial { padding: 0 0 64px; }
   .slop h3, .clean h3 { font-size: 26px; }
 }
 
+.built-by { color: var(--muted); }
+.demo-box { border: 1px solid var(--line); border-radius: 12px; padding: 24px; background: var(--bg); }
+.demo-field-label { display: block; font-weight: 700; font-size: 14px; color: var(--ink); margin: 0 0 8px; }
+.demo-box textarea { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); margin-bottom: 16px; }
+.demo-box input[type="range"] { width: 100%; min-height: 40px; accent-color: var(--accent); cursor: pointer; }
+.demo-output { display: block; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 14px; font-weight: 600; color: var(--ink); min-height: 52px; overflow-wrap: break-word; margin-bottom: 12px; }
+.demo-box .hint { font-size: 14px; color: var(--muted); margin: 0; }
+.quiz-q { font-size: 18px; font-weight: 700; color: var(--ink); margin: 0 0 16px; }
+.quiz-options { display: grid; gap: 10px; margin-bottom: 14px; }
+.quiz-option { font: inherit; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 13px 16px; cursor: pointer; color: var(--body); font-weight: 500; }
+.quiz-option:hover { border-color: var(--muted); }
+.quiz-option.right { border-color: #059669; background: #ecfdf5; color: #065f46; }
+.quiz-option.wrong { border-color: #dc2626; background: #fef2f2; color: #991b1b; }
+.quiz-result { font-weight: 600; color: var(--ink); margin: 0 0 12px; }
+.steps-list { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 12px; }
+.step-item { display: flex; gap: 12px; align-items: flex-start; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.step-item[hidden] { display: none; }
+.step-item .num { width: 26px; height: 26px; flex: none; border-radius: 50%; background: var(--accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; }
+
 /* How this site works: the skills proof, stated once. */
 section.how { background: var(--surface); border-top: 1px solid var(--line); padding: 56px 0; }
 section.how h2 { font-size: 28px; letter-spacing: -0.02em; color: var(--ink); margin: 0 0 12px; font-weight: 800; }
@@ -321,38 +459,7 @@ footer p { margin: 0; }
   </div>
 
   <div class="wrap">
-    <section class="trial" id="trial">
-      <div class="trial-card">
-        <div class="trial-head">
-          <h2>Trial of the week</h2>
-          <span class="verdict">Verdict: ${CURRENT_TRIAL.verdict}</span>
-        </div>
-        <p class="what"><a href="${CURRENT_TRIAL.url}" rel="noopener" target="_blank">${CURRENT_TRIAL.name}</a> — ${CURRENT_TRIAL.what}</p>
-        <p class="why-verdict">One AI find a week gets actually tried here, not just listed. ${CURRENT_TRIAL.verdictWhy}</p>
-        <div class="demo" id="unslop-demo">
-          <span class="demo-label before">Before</span>
-          <span class="demo-label after">After unslop</span>
-          <div class="demo-panel slop" aria-hidden="true">
-            <span class="pill">✨ New &amp; Improved</span>
-            <h3>Supercharge Your Workflow Today!</h3>
-            <p>Unlock the power of our revolutionary all-in-one platform and take your productivity to the next level with cutting-edge solutions.</p>
-            <span class="slop-btn">Get Started Free →</span><span class="slop-btn2">Learn More</span>
-          </div>
-          <div class="demo-panel clean demo-after" id="demo-after" aria-hidden="true">
-            <p class="kicker">Workflow software</p>
-            <h3>Ship the work, skip the busywork.</h3>
-            <p>One place for tasks, docs and decisions — set up in minutes, no migration project required.</p>
-            <span class="clean-btn">Start free</span><span class="clean-link">See how it works</span>
-          </div>
-          <div class="demo-divider" id="demo-divider" aria-hidden="true"></div>
-        </div>
-        <div class="demo-controls">
-          <label for="demo-slider">Compare</label>
-          <input type="range" id="demo-slider" min="0" max="100" value="50" aria-label="Reveal the unslop redesign">
-          <span class="hint">Drag to reveal the redesign. Same content, designed instead of decorated.</span>
-        </div>
-      </div>
-    </section>
+    ${trialSection(trial)}
   </div>
 
   <section class="how">
