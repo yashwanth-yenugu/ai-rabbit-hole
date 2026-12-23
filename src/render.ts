@@ -6,8 +6,10 @@
 //   2. Developers browsing today's AI finds — scannable, clickable,
 //      filterable cards.
 // This is a public product page, not a copy of any private workspace:
-// identity appears once (hero), there are no verdicts/favourites/notes,
-// and every control on the page works (category filter, links, CTAs).
+// identity appears once (hero), no favourites/notes/internal language,
+// and every control on the page works (category filter, demo slider,
+// links, CTAs). The weekly trial is shown WITH its demo, never as a
+// bare verdict a visitor cannot inspect.
 import type { Find } from "./types";
 
 const ESCAPES: Record<string, string> = {
@@ -15,6 +17,17 @@ const ESCAPES: Record<string, string> = {
 };
 const esc = (s: unknown): string =>
   String(s).replace(/[&<>"']/g, (c) => ESCAPES[c]);
+
+// Current weekly trial. Shape mirrors what a KV-stored trial would
+// carry; the demo itself is hand-built markup (see trialSection) —
+// arbitrary AI-generated code is never executed on this public page.
+const CURRENT_TRIAL = {
+  name: "heydamir/unslop",
+  url: "https://github.com/heydamir/unslop",
+  what: "A skill for coding agents that turns generic AI-looking UI into a designed interface.",
+  verdict: "Keep",
+  verdictWhy: "The before-and-after is immediate — drag the slider and judge for yourself.",
+};
 
 const LINKEDIN = "https://in.linkedin.com/in/yashwanth-reddy-yenugu";
 const GITHUB = "https://github.com/yashwanth-yenugu";
@@ -67,6 +80,18 @@ export function page(dropDate: string, finds: Find[]): string {
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"Person","name":"Yashwanth Reddy","jobTitle":"Principal Consultant, Full-Stack Developer","worksFor":{"@type":"Organization","name":"Abjayon"},"address":{"@type":"PostalAddress","addressLocality":"Hyderabad","addressCountry":"IN"},"url":"https://futurevest.online/","email":"${EMAIL}","sameAs":["${LINKEDIN}","${GITHUB}"],"knowsAbout":["JavaScript","TypeScript","Vue.js","Stencil.js","Angular","Cloudflare Workers","AI agents"]}
+  // Unslop demo slider: clip the "after" panel and move the divider.
+  const slider = document.getElementById("demo-slider");
+  const after = document.getElementById("demo-after");
+  const divider = document.getElementById("demo-divider");
+  if (slider && after && divider) {
+    const apply = () => {
+      after.style.clipPath = "inset(0 0 0 " + slider.value + "%)";
+      divider.style.left = slider.value + "%";
+    };
+    slider.addEventListener("input", apply);
+    apply();
+  }
 </script>
 <style>
 :root {
@@ -173,6 +198,46 @@ section.finds { padding: 8px 0 64px; }
 .card.featured .source { margin: 12px 0 0; }
 .showing { color: var(--muted); font-size: 14px; margin: 20px 0 0; }
 
+/* Trial of the week: verdict plus a demo visitors can actually play with. */
+section.trial { padding: 0 0 64px; }
+.trial-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 28px; }
+.trial-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.trial-head h2 { font-size: 28px; letter-spacing: -0.02em; color: var(--ink); margin: 0; font-weight: 800; }
+.verdict { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; font-weight: 700; font-size: 14px; padding: 5px 14px; border-radius: 999px; white-space: nowrap; }
+.trial-card .what { margin: 0 0 6px; font-size: 17px; color: var(--ink); font-weight: 500; }
+.trial-card .what a { color: var(--ink); }
+.trial-card .why-verdict { margin: 0 0 24px; }
+.demo { position: relative; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.demo-panel { padding: 36px 32px; min-height: 240px; }
+.demo-after { position: absolute; inset: 0; clip-path: inset(0 0 0 50%); }
+.demo-label { position: absolute; top: 12px; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; z-index: 2; }
+.demo-label.before { left: 12px; background: rgb(15 23 42 / 0.75); color: #fff; }
+.demo-label.after { right: 12px; background: var(--ink); color: #fff; }
+.demo-divider { position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; background: var(--ink); z-index: 2; pointer-events: none; }
+/* Before: deliberately generic AI-slop UI. */
+.slop { background: linear-gradient(135deg, #7c3aed, #db2777 55%, #f59e0b); color: #fff; text-align: center; }
+.slop .pill { display: inline-block; background: rgb(255 255 255 / 0.25); border-radius: 999px; padding: 4px 16px; font-size: 13px; font-weight: 600; margin-bottom: 16px; }
+.slop h3 { font-size: 34px; margin: 0 0 10px; font-weight: 800; line-height: 1.15; }
+.slop p { margin: 0 auto 20px; max-width: 420px; opacity: 0.92; }
+.slop .slop-btn { display: inline-block; background: #fff; color: #7c3aed; font-weight: 700; padding: 12px 30px; border-radius: 999px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.35); }
+.slop .slop-btn2 { display: inline-block; border: 2px solid rgb(255 255 255 / 0.7); color: #fff; font-weight: 600; padding: 10px 26px; border-radius: 999px; margin-left: 8px; }
+/* After: the same content, designed. */
+.clean { background: #fff; color: var(--body); }
+.clean .kicker { font-size: 13px; font-weight: 700; color: var(--accent-dark); margin: 0 0 10px; }
+.clean h3 { font-size: 30px; margin: 0 0 10px; font-weight: 800; color: var(--ink); letter-spacing: -0.02em; line-height: 1.15; }
+.clean p { margin: 0 0 20px; max-width: 440px; }
+.clean .clean-btn { display: inline-block; background: var(--ink); color: #fff; font-weight: 600; padding: 11px 22px; border-radius: 10px; }
+.clean .clean-link { color: var(--accent-dark); font-weight: 600; margin-left: 14px; }
+.demo-controls { display: flex; align-items: center; gap: 14px; margin-top: 16px; flex-wrap: wrap; }
+.demo-controls label { font-weight: 600; font-size: 14px; color: var(--ink); }
+.demo-controls input[type="range"] { flex: 1 1 220px; min-height: 40px; accent-color: var(--accent); cursor: pointer; }
+.demo-controls .hint { font-size: 14px; color: var(--muted); }
+@media (max-width: 600px) {
+  .trial-card { padding: 20px; }
+  .demo-panel { padding: 44px 20px 28px; min-height: 300px; }
+  .slop h3, .clean h3 { font-size: 26px; }
+}
+
 /* How this site works: the skills proof, stated once. */
 section.how { background: var(--surface); border-top: 1px solid var(--line); padding: 56px 0; }
 section.how h2 { font-size: 28px; letter-spacing: -0.02em; color: var(--ink); margin: 0 0 12px; font-weight: 800; }
@@ -252,6 +317,41 @@ footer p { margin: 0; }
         ${finds.map(card).join("\n        ")}
       </div>
       <p class="showing" id="showing" aria-live="polite">Showing all ${finds.length} finds.</p>
+    </section>
+  </div>
+
+  <div class="wrap">
+    <section class="trial" id="trial">
+      <div class="trial-card">
+        <div class="trial-head">
+          <h2>Trial of the week</h2>
+          <span class="verdict">Verdict: ${CURRENT_TRIAL.verdict}</span>
+        </div>
+        <p class="what"><a href="${CURRENT_TRIAL.url}" rel="noopener" target="_blank">${CURRENT_TRIAL.name}</a> — ${CURRENT_TRIAL.what}</p>
+        <p class="why-verdict">One AI find a week gets actually tried here, not just listed. ${CURRENT_TRIAL.verdictWhy}</p>
+        <div class="demo" id="unslop-demo">
+          <span class="demo-label before">Before</span>
+          <span class="demo-label after">After unslop</span>
+          <div class="demo-panel slop" aria-hidden="true">
+            <span class="pill">✨ New &amp; Improved</span>
+            <h3>Supercharge Your Workflow Today!</h3>
+            <p>Unlock the power of our revolutionary all-in-one platform and take your productivity to the next level with cutting-edge solutions.</p>
+            <span class="slop-btn">Get Started Free →</span><span class="slop-btn2">Learn More</span>
+          </div>
+          <div class="demo-panel clean demo-after" id="demo-after" aria-hidden="true">
+            <p class="kicker">Workflow software</p>
+            <h3>Ship the work, skip the busywork.</h3>
+            <p>One place for tasks, docs and decisions — set up in minutes, no migration project required.</p>
+            <span class="clean-btn">Start free</span><span class="clean-link">See how it works</span>
+          </div>
+          <div class="demo-divider" id="demo-divider" aria-hidden="true"></div>
+        </div>
+        <div class="demo-controls">
+          <label for="demo-slider">Compare</label>
+          <input type="range" id="demo-slider" min="0" max="100" value="50" aria-label="Reveal the unslop redesign">
+          <span class="hint">Drag to reveal the redesign. Same content, designed instead of decorated.</span>
+        </div>
+      </div>
     </section>
   </div>
 

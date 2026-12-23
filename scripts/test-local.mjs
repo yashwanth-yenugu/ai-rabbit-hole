@@ -138,10 +138,11 @@ const www = await worker.fetch(new Request("https://www.futurevest.online/api/fi
 assert(www.status === 301 && www.headers.get("location") === "https://futurevest.online/api/finds?x=1", "www -> apex 301");
 const missing = await worker.fetch(new Request("https://futurevest.online/nope"), env);
 assert(missing.status === 404, "unknown path 404");
-// Public-page contract: no private-workspace concepts, filter present,
+// Public-page contract: trial shown WITH demo, filter present,
 // identity in the hero (name in <h1> exactly once in visible markup).
-assert(!html.includes("Trial of the week"), "no trial section on public page");
-assert(!/verdict/i.test(html), "no verdict language on public page");
+assert(html.includes("Trial of the week"), "trial section present");
+assert(html.includes('id="demo-slider"') && html.includes('id="demo-after"'), "interactive unslop demo rendered");
+assert(html.includes("heydamir/unslop"), "trial names the skill");
 assert(html.includes('data-filter="All"') && html.includes('id="showing"'), "category filter rendered");
 assert((html.match(/<h1>Yashwanth Reddy<\/h1>/g) || []).length === 1, "identity hero exactly once");
 assert(html.includes("How this site works"), "how-it-works section present");
