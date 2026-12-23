@@ -1,6 +1,7 @@
-// Local full-chain test: mocked KV + Workers AI, real candidate
-// gathering from the public sources. Run via `npm test` (tsx loads
-// the TypeScript Worker directly). Must pass before any deploy.
+// Local tests, run via `npm test` (tsx loads the TypeScript Worker
+// directly). Two layers: interface tests with fake adapters for the
+// failure paths, then the full scheduled chain with mocked KV/AI and
+// real candidate gathering. CI runs this before every deploy.
 import worker from "../src/index.ts";
 
 // --- Interface tests: createRefresher with fake adapters (no network) ---
