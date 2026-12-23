@@ -3,6 +3,91 @@
 // the TypeScript Worker directly). Must pass before any deploy.
 import worker from "../src/index.ts";
 
+// --- Interface tests: createRefresher with fake adapters (no network) ---
+// The interface is the test surface: failure paths that used to need a
+// production cron run are exercised here through fakes.
+import { createRefresher } from "../src/refresh.ts";
+import { workersAiCurator } from "../src/curator.ts";
+
+const assertEq = (cond, msg) => { if (!cond) { console.error("FAIL:", msg); process.exit(1); } };
+const fakeCandidates = (n, prefix = "c") => Array.from({ length: n }, (_, i) => ({
+  title: `${prefix}${i}`, url: `https://example.com/${prefix}${i}`,
+  source: "example.com", signal: "s", description: "d",
+}));
+const fakeStore = () => {
+  let drop = null, status = null;
+  return {
+    latest: async () => drop,
+    publish: async (d) => { drop = d; },
+    recordStatus: async (s) => { status = s; },
+    lastStatus: async () => status,
+    get drop() { return drop; },
+  };
+};
+const okCurator = {
+  curate: async (candidates) => ({
+    model: "fake-model",
+    finds: candidates.slice(0, 12).map((c, i) => ({
+      category: "Dev tool", featured: i === 0, title: c.title,
+      hook: "h", why: "w", tryThis: "t", source: c.source, url: c.url,
+    })),
+  }),
+};
+const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
+
+// Partial source failure still publishes.
+{
+  const store = fakeStore();
+  const run = createRefresher({
+    sources: [
+      { name: "down", gather: async () => { throw new Error("boom"); } },
+      { name: "up", gather: async () => fakeCandidates(15) },
+    ],
+    curator: okCurator, store, clock: fixedClock,
+  });
+  const st = await run();
+  assertEq(st.result === "published" && store.drop.finds.length === 12, "partial source failure publishes");
+  // Idempotency: second run same IST day does nothing.
+  const st2 = await run();
+  assertEq(st2.result === "already-published", "idempotent second run");
+}
+// All sources down: error status, nothing published.
+{
+  const store = fakeStore();
+  const run = createRefresher({
+    sources: [{ name: "down", gather: async () => { throw new Error("boom"); } }],
+    curator: okCurator, store, clock: fixedClock,
+  });
+  const st = await run();
+  assertEq(st.result === "error" && st.error.includes("source errors"), "all sources down errors with detail");
+  assertEq(store.drop === null, "nothing published on failure");
+}
+// Workers AI curator: first model empty, second model answers; invalid
+// finds (unknown URL, bad category) are filtered by validation.
+{
+  const candidates = fakeCandidates(15);
+  let calls = 0;
+  const ai = {
+    run: async () => {
+      calls++;
+      if (calls === 1) return { response: "" };
+      const finds = candidates.slice(0, 12).map((c) => ({
+        category: "Model", title: c.title, hook: "h", why: "w",
+        tryThis: "t", source: c.source, url: c.url,
+      }));
+      finds.push({ category: "Model", title: "invented", hook: "h", why: "w", tryThis: "t", source: "x", url: "https://invented.example/" });
+      finds.push({ category: "Nope", title: candidates[0].title, hook: "h", why: "w", tryThis: "t", source: "x", url: candidates[0].url });
+      return { response: { finds } };
+    },
+  };
+  const { finds, model } = await workersAiCurator(ai).curate(candidates, "2026-12-24");
+  assertEq(calls === 2 && model.includes("8b"), "AI fallback to second model");
+  assertEq(finds.length === 12 && finds[0].featured, "validation filters invented finds");
+}
+console.log("INTERFACE TESTS PASSED");
+
+
+
 const kv = new Map();
 const env = {
   RABBIT_HOLE: {
