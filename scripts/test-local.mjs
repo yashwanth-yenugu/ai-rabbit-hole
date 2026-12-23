@@ -8,7 +8,8 @@ import worker from "../src/index.ts";
 // The interface is the test surface: failure paths that used to need a
 // production cron run are exercised here through fakes.
 import { createRefresher } from "../src/refresh.ts";
-import { workersAiCurator } from "../src/curator.ts";
+import { workersAiCurator, buildPrompt, validate, BANNED_FILLER } from "../src/curator.ts";
+import { extractReadme } from "../src/sources.ts";
 
 const assertEq = (cond, msg) => { if (!cond) { console.error("FAIL:", msg); process.exit(1); } };
 const fakeCandidates = (n, prefix = "c") => Array.from({ length: n }, (_, i) => ({
@@ -136,6 +137,47 @@ import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchT
   assertEq(threw, "garbage generation throws");
   assertEq((await readTrial(fakeKv)).name === "heydamir/unslop", "previous trial survives failed generation");
 }
+
+// --- Day 1: categorization, filler ban, README grounding ---
+{
+  const cands = [
+    { title: "acme/meshforge", url: "https://example.com/mesh", source: "github.com",
+      signal: "100 stars", description: "3D modeling in the browser",
+      readmeIntro: "MeshForge is a browser 3D modeling app.", install: "npm install -g meshforge" },
+    ...fakeCandidates(11, "d"),
+  ];
+  const prompt = buildPrompt(cands, "2026-12-24");
+  assertEq(prompt.includes("ONLY an actual model release"), "prompt defines Model strictly");
+  assertEq(prompt.includes("3D modeling") && prompt.includes("IAM/RBAC"), "prompt names Model mis-tag traps");
+  assertEq(prompt.includes("categoryReason"), "prompt asks for private category reasoning");
+  assertEq(BANNED_FILLER.every((b) => prompt.toLowerCase().includes(b)), "prompt bans filler phrases");
+  assertEq(prompt.includes("never default to 'library'"), "prompt demands accurate noun");
+  assertEq(prompt.includes("npm install -g meshforge") && prompt.includes("MeshForge is a browser"),
+    "prompt carries README intro and install snippet");
+  const raw = { finds: cands.map((c, i) => ({
+    categoryReason: "private reasoning " + i,
+    category: i === 0 ? "Model" : "Dev tool", featured: i === 0,
+    title: c.title, url: c.url, source: c.source,
+    hook: i === 1 ? "A CLI for agents. It provides a comprehensive toolkit." : "A concrete thing.",
+    why: "Grounded reason.", tryThis: "Run it once.",
+  })) };
+  const finds = validate(raw, cands);
+  assertEq(finds.length === 12, "day1 validation keeps 12 finds");
+  assertEq(finds[0].category === "Dev tool", "Model guard re-tags 3D modeling tool");
+  assertEq(!("categoryReason" in finds[0]), "categoryReason stripped from stored find");
+  assertEq(!finds[1].hook.toLowerCase().includes("comprehensive"), "banned filler sentence stripped");
+  const hf = [{ title: "acme/model-x", url: "https://huggingface.co/acme/model-x",
+    source: "huggingface.co", signal: "trending", description: "" }, ...fakeCandidates(11, "e")];
+  const hfFinds = validate({ finds: hf.map((c, i) => ({
+    category: i === 0 ? "Model" : "Dev tool", title: c.title, url: c.url, source: c.source,
+    hook: "h", why: "w", tryThis: "t",
+  })) }, hf);
+  assertEq(hfFinds[0].category === "Model", "real HF model keeps Model category");
+  const ex = extractReadme("# Title\n\n[![badge](x)](y)\n\nMeshForge edits meshes in the browser.\n\n## Install\n\n```bash\nnpm install -g meshforge\nmeshforge serve\n```\n");
+  assertEq(ex.readmeIntro.includes("edits meshes"), "README intro extracted");
+  assertEq(ex.install === "npm install -g meshforge", "install command extracted");
+}
+
 console.log("INTERFACE TESTS PASSED");
 
 
