@@ -2,7 +2,7 @@
   "name": "futurevest-rabbit-hole",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-22",
-  "workers_dev": true,
+  "workers_dev": false,
   "routes": [
     { "pattern": "futurevest.online", "custom_domain": true },
     { "pattern": "www.futurevest.online", "custom_domain": true }
