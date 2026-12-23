@@ -9,3 +9,7 @@ node_modules/
 !.env.example
 __pycache__/
 .DS_Store
+.agents/
+.claude/
+agent/
+skills-lock.json
