@@ -1,0 +1,26 @@
+{
+  "name": "futurevest-rabbit-hole",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx scripts/test-local.mjs",
+    "test:local": "tsx scripts/test-local.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "cf": "^1.3.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "dependencies": {
+    "hono": "^5.0.5"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
