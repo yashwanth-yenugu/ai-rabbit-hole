@@ -18,9 +18,12 @@ working client-side category filter.
   the framework Cloudflare's Workers guides recommend for page/API
   Workers. No build framework beyond the `cf` CLI's bundling.
 - **`cf` CLI** (Cloudflare's recommended default) with typed
-  `cloudflare.config.ts`. `wrangler.jsonc` is kept in sync because
-  `cf build`/`cf dev` delegate bundling to Wrangler for this project;
-  if you change bindings, routes or crons, change both files.
+  `cloudflare.config.ts` — the single config file. There is no
+  `wrangler.jsonc`: verified 2026-12-23 that `cf build` and
+  `cf dev` work without it. The `wrangler` devDependency stays
+  only because `cf` uses it as its build/dev engine; it is not
+  a second config to keep in sync. The site is served only via
+  futurevest.online (`workersDev: false`).
 - **Workers AI** for curation, **KV** for the daily drop,
   **Cron Triggers** for scheduling. No API keys or secrets in the
   Worker itself; Workers AI runs through the `AI` binding on the
@@ -80,7 +83,6 @@ src/seed.ts      fallback seed drop
 src/types.ts     Env bindings, shared types, adapter interfaces
 scripts/test-local.mjs   full-chain local test (mocked KV/AI)
 cloudflare.config.ts     cf configuration (source of truth)
-wrangler.jsonc           kept in sync for the Wrangler bundler
 ```
 
 ## Local development (your own machine)
@@ -144,12 +146,13 @@ Cloudflare's own GitHub connection and build token.
 - Email Routing records on the `futurevest.online` zone (MX, SPF,
   DKIM, DMARC) must stay untouched; `hello@futurevest.online`
   forwards through the catch-all rule.
-- Observability (Workers Logs + Traces) is enabled in both config
-  files.
-- `wrangler.jsonc` stays because `cf build`/`cf dev` delegate
-  bundling to Wrangler for this project and Workers Builds checks
-  the Worker name against it. Keep it in sync with
-  `cloudflare.config.ts`.
+- Observability (Workers Logs + Traces) is enabled in
+  `cloudflare.config.ts`, the single config file.
+- No `wrangler.jsonc`: `cf build`/`cf dev` were verified to work
+  without it (2026-12-23). `wrangler` remains a devDependency
+  because `cf` delegates bundling/dev-server to it — removing the
+  package breaks `cf build` ("No Cloudflare dev server is
+  installed"), removing the config file does not.
 
 ## Troubleshooting
 
