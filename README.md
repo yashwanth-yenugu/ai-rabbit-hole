@@ -2,8 +2,9 @@
 
 Public edition of The AI Rabbit Hole and Yashwanth's skills showcase,
 served at https://futurevest.online (www redirects to the apex).
-Editorial layout, serif headline, mono labels, hairline rules, one
-rust accent. The masthead byline, LinkedIn links, builder showcase,
+Hallmark Editorial theme (redesigned 2026-12-23): warm white stock,
+condensed Bricolage Grotesque heads over Source Serif 4 reading text,
+heavy ink rule over hairlines, one printer's green, square corners. The masthead byline, LinkedIn links, builder showcase,
 trial panel and footer are permanent page furniture; the showcase
 exists to bring in recruiter leads.
 
@@ -47,10 +48,15 @@ www -> apex 301.
 
 ```
 src/index.ts     Hono app: routes + scheduled handler
-src/refresh.ts   candidate gathering, Workers AI curation, KV publish
-src/render.ts    server-rendered HTML page
+src/refresh.ts   refresh module: gathering policy, idempotency, status;
+                 createRefresher(deps) is the test surface
+src/sources.ts   candidate source adapters (GitHub, HN, HF, DEV)
+src/curator.ts   Workers AI curator adapter (prompt, fallback, validation)
+src/store.ts     KV drop-store adapter (owns key naming) + seed fallback
+src/dates.ts     IST date helpers
+src/render.ts    server-rendered HTML page (Hallmark Editorial)
 src/seed.ts      fallback seed drop
-src/types.ts     Env bindings and shared types
+src/types.ts     Env bindings, shared types, adapter interfaces
 scripts/test-local.mjs   full-chain local test (mocked KV/AI)
 cloudflare.config.ts     cf configuration (source of truth)
 wrangler.jsonc           kept in sync for the Wrangler bundler
