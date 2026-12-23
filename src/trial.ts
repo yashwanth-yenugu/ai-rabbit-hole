@@ -141,7 +141,7 @@ function buildPrompt(finds: Find[], previousName: string, firstRun: boolean, ins
     : finds.filter((f) => f.title !== previousName)
         .map((f) => ({ title: f.title, hook: f.hook, why: f.why, url: f.url }));
   return [
-    "You build the weekly trial demo for futurevest.online, a public page read by developers and recruiters.",
+    "You build the weekly trial demo for futurevest.online, a personal engineering lab page read by developers following the experiment.",
     firstRun
       ? "This week's trial is fixed: heydamir/unslop. Build its demo."
       : "Pick ONE find below as this week's trial — the one a visitor can best understand by playing with a tiny interactive demo. Do not pick " + previousName + ".",
