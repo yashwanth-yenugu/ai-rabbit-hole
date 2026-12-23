@@ -36,10 +36,9 @@ and stores the drop in the `RABBIT_HOLE` KV namespace
 the KV drop; the seed drop in `src/seed.ts` is only a fallback so
 the page never goes blank. `/health` reports the drop and last run.
 
-FreeAI was tried first for curation and dropped on 2026-12-23: its
-free routes timed out or returned empty content, and its token
-secret was deleted from the Worker. The earlier Muse publishing
-cron was also removed; the Worker is fully autonomous.
+The Worker is fully autonomous: no agent, CMS or manual publish
+step. If a run fails, the previous drop stays up and `/health`
+reports the error in `lastRun`.
 
 Routes: `/` (page), `/api/finds` (JSON), `/health` (JSON),
 www -> apex 301.
@@ -67,8 +66,8 @@ wrangler.jsonc           kept in sync for the Wrangler bundler
 Requires Node.js 22+.
 
 ```bash
-git clone <repo-url>
-cd futurevest-rabbit-hole
+git clone https://github.com/yashwanth-yenugu/ai-rabbit-hole.git
+cd ai-rabbit-hole
 npm install
 npm run dev        # cf dev: local server, KV simulated locally,
                    # AI binding talks to real Workers AI
@@ -91,8 +90,9 @@ Before committing:
 
 ```bash
 npm run typecheck  # tsc --noEmit
-npm test           # full scheduled chain: mocked KV/AI, real
-                   # candidate gathering from the public sources
+npm test           # interface tests with fakes (source failure, AI
+                   # fallback, idempotency) + full scheduled chain
+                   # with mocked KV/AI and real candidate gathering
 npm run build      # cf build
 ```
 
@@ -124,5 +124,21 @@ Cloudflare's own GitHub connection and build token.
   forwards through the catch-all rule.
 - Observability (Workers Logs + Traces) is enabled in both config
   files.
-- The old `scripts/publish.py` direct-deploy path was deleted when
-  CI/CD landed; git history is the deploy log now.
+- `wrangler.jsonc` stays because `cf build`/`cf dev` delegate
+  bundling to Wrangler for this project and Workers Builds checks
+  the Worker name against it. Keep it in sync with
+  `cloudflare.config.ts`.
+
+## Troubleshooting
+
+- **Site shows yesterday's drop:** check `/health`. `lastRun`
+  records the latest cron result and error. The 09:50 and 10:20 IST
+  retries usually recover a failed 08:50 run on their own.
+- **Build failed after a push:** open the Worker's *Settings ->
+  Builds* in the Cloudflare dashboard for logs. The usual causes
+  are a typecheck error or `npm test` failing to gather candidates
+  (a public source API rate-limiting the build runner); re-run the
+  build or push a fix.
+- **Local cron test gathers 0 candidates:** some networks/proxies
+  break workerd's outbound TLS in local dev. `npm test` gathers
+  through Node instead and is the reliable local check.
