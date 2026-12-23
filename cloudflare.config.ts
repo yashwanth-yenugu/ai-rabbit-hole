@@ -5,7 +5,7 @@ export default defineConfig({
 		name: "futurevest-rabbit-hole",
 		compatibilityDate: "2026-12-22",
 		entrypoint: "src/index.ts",
-		workersDev: true,
+		workersDev: false,
 		observability: {
 			logs: { enabled: true },
 			traces: { enabled: true },
