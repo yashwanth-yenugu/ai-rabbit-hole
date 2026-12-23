@@ -19,7 +19,7 @@ export interface RefreshDeps {
   clock?: () => Date;
 }
 
-export async function gatherCandidates(
+async function gatherCandidates(
   sources: CandidateSource[], now: Date,
 ): Promise<Candidate[]> {
   const settled = await Promise.allSettled(sources.map((s) => s.gather(now)));
@@ -93,4 +93,3 @@ export function refresh(env: Env): Promise<RefreshStatus> {
   })();
 }
 
-export { currentDrop } from "./store";
