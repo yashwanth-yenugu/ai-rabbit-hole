@@ -87,4 +87,5 @@ export interface Trial {
   generatedAt: string;
   model?: string;
   seed?: boolean;
+  promptVersion?: number;
 }
