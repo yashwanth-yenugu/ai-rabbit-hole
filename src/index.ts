@@ -38,7 +38,7 @@ app.get("/health", async (c) => {
     finds: drop.finds.length,
     seed: Boolean(drop.seed),
     automation: {
-      cron: "daily 08:50 and 09:50 IST",
+      cron: "daily 08:50, 09:50 and 10:20 IST",
       workersAi: Boolean(c.env.AI),
       lastRun,
     },
