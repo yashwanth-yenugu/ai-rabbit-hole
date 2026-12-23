@@ -57,21 +57,22 @@ function demoHtml(demo: DemoSpec): string {
           <span class="demo-label before">Before</span>
           <span class="demo-label after">After</span>
           <div class="demo-panel slop" aria-hidden="true">
-            <span class="pill">New &amp; Improved</span>
+            <p class="demo-kicker">✨ New &amp; Improved ✨</p>
             <h3>${esc(demo.beforeTitle)}</h3>
-            <p>${esc(demo.beforeBody)}</p>
-            <span class="slop-btn">${esc(demo.beforeCta)}</span><span class="slop-btn2">Learn More</span>
+            <p class="demo-body">${esc(demo.beforeBody)}</p>
+            <p class="demo-cta-row"><span class="slop-btn">${esc(demo.beforeCta)}</span><span class="slop-btn2">Learn More</span></p>
           </div>
           <div class="demo-panel clean demo-after" id="demo-after" aria-hidden="true">
+            <p class="demo-kicker">For teams who ship</p>
             <h3>${esc(demo.afterTitle)}</h3>
-            <p>${esc(demo.afterBody)}</p>
-            <span class="clean-btn">${esc(demo.afterCta)}</span>
+            <p class="demo-body">${esc(demo.afterBody)}</p>
+            <p class="demo-cta-row"><span class="clean-btn">${esc(demo.afterCta)}</span><span class="clean-link">See how it works</span></p>
           </div>
           <div class="demo-divider" id="demo-divider" aria-hidden="true"></div>
         </div>
         <div class="demo-controls">
           <label for="demo-slider">Compare</label>
-          <input type="range" id="demo-slider" min="0" max="100" value="50" aria-label="Reveal the after panel">
+          <input type="range" id="demo-slider" min="0" max="100" value="50" aria-label="Before and after comparison position">
           <span class="hint">${esc(demo.instruction)}</span>
         </div>`;
     case "playground":
@@ -156,62 +157,8 @@ export function page(dropDate: string, finds: Find[], trial: Trial): string {
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"Person","name":"Yashwanth Reddy","jobTitle":"Principal Consultant, Full-Stack Developer","worksFor":{"@type":"Organization","name":"Abjayon"},"address":{"@type":"PostalAddress","addressLocality":"Hyderabad","addressCountry":"IN"},"url":"https://futurevest.online/","email":"${EMAIL}","sameAs":["${LINKEDIN}","${GITHUB}"],"knowsAbout":["JavaScript","TypeScript","Vue.js","Stencil.js","Angular","Cloudflare Workers","AI agents"]}
-  // Trial demo interactions. Specs come from Workers AI via KV;
-  // behaviour here is fixed, trusted code for each demo kind.
-  const slider = document.getElementById("demo-slider");
-  if (slider) {
-    const after = document.getElementById("demo-after");
-    const divider = document.getElementById("demo-divider");
-    const apply = () => {
-      after.style.clipPath = "inset(0 0 0 " + slider.value + "%)";
-      divider.style.left = slider.value + "%";
-    };
-    slider.addEventListener("input", apply); apply();
-  }
-  const input = document.getElementById("demo-input");
-  if (input) {
-    const out = document.getElementById("demo-output");
-    const transforms = {
-      "slugify": (t) => t.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
-      "word-count": (t) => { const w = t.trim() ? t.trim().split(/\s+/).length : 0; return w + (w === 1 ? " word" : " words") + ", " + t.length + " characters"; },
-      "reverse-words": (t) => t.trim().split(/\s+/).reverse().join(" "),
-      "title-case": (t) => t.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()),
-      "shout": (t) => t.toUpperCase() + (t.trim() ? "!" : ""),
-      "reading-time": (t) => { const w = t.trim() ? t.trim().split(/\s+/).length : 0; return Math.max(1, Math.round(w / 200 * 60)) + " seconds to read (" + w + " words)"; },
-    };
-    const run = () => { out.textContent = (transforms[input.dataset.transform] || ((t) => t))(input.value); };
-    input.addEventListener("input", run); run();
-  }
-  document.querySelectorAll("[data-quiz]").forEach((b) => b.addEventListener("click", () => {
-    const picked = Number(b.dataset.quiz);
-    const result = document.getElementById("quiz-result");
-    document.querySelectorAll("[data-quiz]").forEach((x) => {
-      x.classList.toggle("right", Number(x.dataset.quiz) === window.__quizAnswer);
-      x.classList.toggle("wrong", x === b && picked !== window.__quizAnswer);
-    });
-    result.hidden = false;
-    result.textContent = (picked === window.__quizAnswer ? "Correct. " : "Not quite. ") + window.__quizWhy;
-  }));
-  const stepNext = document.getElementById("step-next");
-  if (stepNext) {
-    const items = document.querySelectorAll(".step-item");
-    const reset = document.getElementById("step-reset");
-    let shown = 1;
-    stepNext.addEventListener("click", () => {
-      if (shown < items.length) items[shown++].hidden = false;
-      if (shown >= items.length) { stepNext.hidden = true; reset.hidden = false; }
-    });
-    reset.addEventListener("click", () => {
-      items.forEach((el, i) => { el.hidden = i > 0; });
-      shown = 1; stepNext.hidden = false; reset.hidden = true;
-    });
-  }
-  const tiers = document.getElementById("demo-tiers");
-  if (tiers) {
-    const out = document.getElementById("tiers-output");
-    tiers.addEventListener("input", () => { out.textContent = window.__tiers[Number(tiers.value)]; });
-  }
 </script>
+
 <style>
 :root {
   --bg: #f8fafc; --surface: #ffffff; --surface-soft: #f1f5f9;
@@ -326,34 +273,38 @@ section.trial { padding: 0 0 64px; }
 .trial-card .what { margin: 0 0 6px; font-size: 17px; color: var(--ink); font-weight: 500; }
 .trial-card .what a { color: var(--ink); }
 .trial-card .why-verdict { margin: 0 0 24px; }
-.demo { position: relative; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.demo-panel { padding: 36px 32px; min-height: 240px; }
+.demo { position: relative; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; cursor: ew-resize; touch-action: pan-y; user-select: none; }
+.demo-panel { padding: 48px 40px 36px; min-height: 260px; text-align: left; }
+.demo-kicker { font-size: 13px; font-weight: 700; letter-spacing: 0.04em; margin: 0 0 14px; min-height: 20px; }
+.demo-panel h3 { max-width: 560px; }
+.demo-body { max-width: 520px; }
+.demo-cta-row { margin: 0; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .demo-after { position: absolute; inset: 0; clip-path: inset(0 0 0 50%); }
-.demo-label { position: absolute; top: 12px; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; z-index: 2; }
+.demo-label { position: absolute; top: 12px; transition: opacity 0.15s; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; z-index: 2; }
 .demo-label.before { left: 12px; background: rgb(15 23 42 / 0.75); color: #fff; }
 .demo-label.after { right: 12px; background: var(--ink); color: #fff; }
 .demo-divider { position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; background: var(--ink); z-index: 2; pointer-events: none; }
 /* Before: deliberately generic AI-slop UI. */
-.slop { background: linear-gradient(135deg, #7c3aed, #db2777 55%, #f59e0b); color: #fff; text-align: center; }
-.slop .pill { display: inline-block; background: rgb(255 255 255 / 0.25); border-radius: 999px; padding: 4px 16px; font-size: 13px; font-weight: 600; margin-bottom: 16px; }
+.slop { background: linear-gradient(135deg, #7c3aed, #db2777 55%, #f59e0b); color: #fff; }
+
 .slop h3 { font-size: 34px; margin: 0 0 10px; font-weight: 800; line-height: 1.15; }
-.slop p { margin: 0 auto 20px; max-width: 420px; opacity: 0.92; }
+.slop .demo-body { margin: 0 0 22px; opacity: 0.92; }
 .slop .slop-btn { display: inline-block; background: #fff; color: #7c3aed; font-weight: 700; padding: 12px 30px; border-radius: 999px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.35); }
-.slop .slop-btn2 { display: inline-block; border: 2px solid rgb(255 255 255 / 0.7); color: #fff; font-weight: 600; padding: 10px 26px; border-radius: 999px; margin-left: 8px; }
+.slop .slop-btn2 { display: inline-block; border: 2px solid rgb(255 255 255 / 0.7); color: #fff; font-weight: 600; padding: 10px 26px; border-radius: 999px; }
 /* After: the same content, designed. */
 .clean { background: #fff; color: var(--body); }
-.clean .kicker { font-size: 13px; font-weight: 700; color: var(--accent-dark); margin: 0 0 10px; }
+.clean .demo-kicker { color: var(--accent-dark); text-transform: uppercase; }
 .clean h3 { font-size: 30px; margin: 0 0 10px; font-weight: 800; color: var(--ink); letter-spacing: -0.02em; line-height: 1.15; }
-.clean p { margin: 0 0 20px; max-width: 440px; }
+.clean .demo-body { margin: 0 0 22px; }
 .clean .clean-btn { display: inline-block; background: var(--ink); color: #fff; font-weight: 600; padding: 11px 22px; border-radius: 10px; }
-.clean .clean-link { color: var(--accent-dark); font-weight: 600; margin-left: 14px; }
+.clean .clean-link { color: var(--accent-dark); font-weight: 600; }
 .demo-controls { display: flex; align-items: center; gap: 14px; margin-top: 16px; flex-wrap: wrap; }
 .demo-controls label { font-weight: 600; font-size: 14px; color: var(--ink); }
 .demo-controls input[type="range"] { flex: 1 1 220px; min-height: 40px; accent-color: var(--accent); cursor: pointer; }
 .demo-controls .hint { font-size: 14px; color: var(--muted); }
 @media (max-width: 600px) {
   .trial-card { padding: 20px; }
-  .demo-panel { padding: 44px 20px 28px; min-height: 300px; }
+  .demo-panel { padding: 48px 20px 28px; min-height: 320px; }
   .slop h3, .clean h3 { font-size: 26px; }
 }
 
@@ -514,6 +465,80 @@ footer p { margin: 0; }
       ? "Showing all " + visible + " finds."
       : "Showing " + visible + " " + f + (visible === 1 ? " find." : " finds.");
   }));
+  // Trial demo interactions. Specs come from Workers AI via KV;
+  // behaviour here is fixed, trusted code for each demo kind.
+  const slider = document.getElementById("demo-slider");
+  if (slider) {
+    const after = document.getElementById("demo-after");
+    const divider = document.getElementById("demo-divider");
+    const labelBefore = demoBoxLabel("before"), labelAfter = demoBoxLabel("after");
+    function demoBoxLabel(which) { return document.querySelector(".demo-label." + which); }
+    const apply = () => {
+      const v = Number(slider.value);
+      after.style.clipPath = "inset(0 0 0 " + v + "%)";
+      divider.style.left = v + "%";
+      if (labelBefore) labelBefore.style.opacity = v < 12 ? "0" : "1";
+      if (labelAfter) labelAfter.style.opacity = v > 88 ? "0" : "1";
+    };
+    slider.addEventListener("input", apply); apply();
+  }
+  const input = document.getElementById("demo-input");
+  if (input) {
+    const out = document.getElementById("demo-output");
+    const transforms = {
+      "slugify": (t) => t.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+      "word-count": (t) => { const w = t.trim() ? t.trim().split(/\s+/).length : 0; return w + (w === 1 ? " word" : " words") + ", " + t.length + " characters"; },
+      "reverse-words": (t) => t.trim().split(/\s+/).reverse().join(" "),
+      "title-case": (t) => t.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()),
+      "shout": (t) => t.toUpperCase() + (t.trim() ? "!" : ""),
+      "reading-time": (t) => { const w = t.trim() ? t.trim().split(/\s+/).length : 0; return Math.max(1, Math.round(w / 200 * 60)) + " seconds to read (" + w + " words)"; },
+    };
+    const run = () => { out.textContent = (transforms[input.dataset.transform] || ((t) => t))(input.value); };
+    input.addEventListener("input", run); run();
+  }
+  document.querySelectorAll("[data-quiz]").forEach((b) => b.addEventListener("click", () => {
+    const picked = Number(b.dataset.quiz);
+    const result = document.getElementById("quiz-result");
+    document.querySelectorAll("[data-quiz]").forEach((x) => {
+      x.classList.toggle("right", Number(x.dataset.quiz) === window.__quizAnswer);
+      x.classList.toggle("wrong", x === b && picked !== window.__quizAnswer);
+    });
+    result.hidden = false;
+    result.textContent = (picked === window.__quizAnswer ? "Correct. " : "Not quite. ") + window.__quizWhy;
+  }));
+  const stepNext = document.getElementById("step-next");
+  if (stepNext) {
+    const items = document.querySelectorAll(".step-item");
+    const reset = document.getElementById("step-reset");
+    let shown = 1;
+    stepNext.addEventListener("click", () => {
+      if (shown < items.length) items[shown++].hidden = false;
+      if (shown >= items.length) { stepNext.hidden = true; reset.hidden = false; }
+    });
+    reset.addEventListener("click", () => {
+      items.forEach((el, i) => { el.hidden = i > 0; });
+      shown = 1; stepNext.hidden = false; reset.hidden = true;
+    });
+  }
+  const tiers = document.getElementById("demo-tiers");
+  if (tiers) {
+    const out = document.getElementById("tiers-output");
+    tiers.addEventListener("input", () => { out.textContent = window.__tiers[Number(tiers.value)]; });
+  }
+
+  const demoBox = document.getElementById("trial-demo");
+  if (slider && demoBox) {
+    let dragging = false;
+    const setFromEvent = (e) => {
+      const r = demoBox.getBoundingClientRect();
+      slider.value = String(Math.max(0, Math.min(100, Math.round((e.clientX - r.left) / r.width * 100))));
+      slider.dispatchEvent(new Event("input"));
+    };
+    demoBox.addEventListener("pointerdown", (e) => { dragging = true; demoBox.setPointerCapture(e.pointerId); setFromEvent(e); });
+    demoBox.addEventListener("pointermove", (e) => { if (dragging) setFromEvent(e); });
+    demoBox.addEventListener("pointerup", () => { dragging = false; });
+    demoBox.addEventListener("pointercancel", () => { dragging = false; });
+  }
 </script>
 </body>
 </html>`;

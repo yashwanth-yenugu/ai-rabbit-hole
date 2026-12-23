@@ -106,11 +106,17 @@ import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial } from 
   assertEq(isStale(SEED_TRIAL, new Date()), "seed trial stale (triggers first AI demo)");
   assertEq(!isStale({ ...SEED_TRIAL, seed: false, generatedAt: new Date().toISOString() }, new Date()), "fresh trial not stale");
   assertEq(isStale({ ...SEED_TRIAL, seed: false, generatedAt: "2026-12-01T00:00:00Z" }, new Date("2026-12-23T00:00:00Z")), "old trial stale");
+  // Prompt-version bump makes a fresh-but-old-prompt demo stale.
+  assertEq(isStale({ ...SEED_TRIAL, seed: false, promptVersion: 1, generatedAt: new Date().toISOString() }, new Date()), "old prompt-version trial stale");
+  // Self-describing demo copy is rejected (the v1 "Generic UI" failure).
+  let bannedThrew = false;
+  try { validateDemoSpec({ kind: "before-after", instruction: "Drag.", beforeTitle: "Generic UI", beforeBody: "default AI-generated interface for everyone everywhere today", beforeCta: "original design", afterTitle: "Designed UI", afterBody: "transformed interface with improved design for everyone", afterCta: "new design" }); } catch { bannedThrew = true; }
+  assertEq(bannedThrew, "rejects self-describing demo copy");
 
   // Generation with fake AI + KV: first run targets unslop, stores spec.
   const kvMap = new Map();
   const fakeKv = { get: async (k) => kvMap.get(k) ?? null, put: async (k, v) => kvMap.set(k, v) };
-  const fakeAi = { run: async () => ({ response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag it and see.", demo: { kind: "before-after", instruction: "Drag the slider.", beforeTitle: "Supercharge!", beforeBody: "Revolutionary platform.", beforeCta: "Get Started", afterTitle: "Ship the work.", afterBody: "Tasks and docs in one place.", afterCta: "Start free" } } }) };
+  const fakeAi = { run: async () => ({ response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag it and see.", demo: { kind: "before-after", instruction: "Drag the slider.", beforeTitle: "Supercharge Your Workflow Today!", beforeBody: "Unlock the revolutionary all-in-one platform that takes your productivity to the next level, seamlessly.", beforeCta: "Get Started Free", afterTitle: "Ship the work, skip the busywork.", afterBody: "Tasks, docs and decisions in one place for small teams — set up in minutes, no migration required.", afterCta: "Start free" } } }) };
   const trial = await generateTrial({ ai: fakeAi, kv: fakeKv, finds: async () => [] });
   assertEq(trial.name === "heydamir/unslop" && trial.verdictBy === "yashwanth", "first trial is unslop with his verdict");
   const stored = await readTrial(fakeKv);
@@ -138,7 +144,7 @@ const env = {
       // Echo back a valid drop built from the first candidates in the prompt
       const prompt = input.messages[0].content;
       if (prompt.includes("weekly trial demo")) {
-        return { response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag the slider and judge.", demo: { kind: "before-after", instruction: "Drag the slider to reveal the redesign.", beforeTitle: "Supercharge Your Workflow!", beforeBody: "Revolutionary all-in-one platform.", beforeCta: "Get Started Free", afterTitle: "Ship the work, skip the busywork.", afterBody: "Tasks, docs and decisions in one place.", afterCta: "Start free" } } };
+        return { response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag the slider and judge.", demo: { kind: "before-after", instruction: "Drag the slider to reveal the redesign.", beforeTitle: "Supercharge Your Workflow!", beforeBody: "Unlock the revolutionary all-in-one platform that takes your productivity to the next level, seamlessly.", beforeCta: "Get Started Free", afterTitle: "Ship the work, skip the busywork.", afterBody: "Tasks, docs and decisions in one place for small teams — set up in minutes, no migration required.", afterCta: "Start free" } } };
       }
       const candidates = JSON.parse(prompt.slice(prompt.indexOf("Candidates:\n") + 12));
       console.log("candidates in prompt:", candidates.length);
@@ -182,6 +188,8 @@ assert(missing.status === 404, "unknown path 404");
 // identity in the hero (name in <h1> exactly once in visible markup).
 assert(html.includes("Trial of the week"), "trial section present");
 assert(html.includes('id="demo-slider"') && html.includes('id="demo-after"'), "interactive unslop demo rendered");
+assert(!html.split('application/ld+json')[1].split('</script>')[0].includes("demo-slider"), "demo JS not trapped inside JSON-LD");
+assert(html.includes('getElementById("demo-slider")'), "demo slider handler present in executable script");
 assert(html.includes("heydamir/unslop"), "trial names the skill");
 assert(html.includes("demo built by Workers AI"), "trial labelled AI-built");
 const storedTrial = JSON.parse(kv.get("trial:latest") || "null");

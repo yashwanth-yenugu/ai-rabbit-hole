@@ -19,6 +19,12 @@ const AI_MODELS = [
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const ATTEMPT_GATE_MS = 6 * 60 * 60 * 1000; // page-load trigger throttle
 const MAX_SPEC_BYTES = 6000;
+// Bump when the demo prompt/template contract changes: stored demos
+// from older versions are treated as stale and regenerate on their
+// own (page-load/cron trigger), no manual KV surgery, no deploy
+// needed for the content itself. v2: concrete worked-example copy
+// enforced after v1 produced self-describing labels ("Generic UI").
+export const DEMO_PROMPT_VERSION = 2;
 
 // First trial: Yashwanth's own pick and verdict. The demo spec below
 // is the seed shown until the first AI generation lands in KV; the
@@ -32,6 +38,7 @@ export const SEED_TRIAL: Trial = {
   verdictBy: "yashwanth",
   generatedAt: "2026-12-22T00:00:00.000Z",
   seed: true,
+  promptVersion: DEMO_PROMPT_VERSION,
   demo: {
     kind: "before-after",
     instruction: "Drag the slider to reveal the redesign. Same content, designed instead of decorated.",
@@ -46,6 +53,7 @@ export const SEED_TRIAL: Trial = {
 
 export function isStale(trial: Trial | null, now: Date): boolean {
   if (!trial || trial.seed) return true;
+  if ((trial.promptVersion ?? 1) < DEMO_PROMPT_VERSION) return true;
   return now.getTime() - Date.parse(trial.generatedAt) > WEEK_MS;
 }
 
@@ -73,13 +81,25 @@ export function validateDemoSpec(raw: unknown): DemoSpec {
   const d = raw as Record<string, unknown>;
   const instruction = clean(d?.instruction, 160);
   switch (d?.kind) {
-    case "before-after":
-      return {
-        kind: "before-after", instruction,
+    case "before-after": {
+      const spec = {
+        kind: "before-after" as const, instruction,
         beforeTitle: clean(d.beforeTitle, 80), beforeBody: clean(d.beforeBody, 200),
         beforeCta: clean(d.beforeCta, 30), afterTitle: clean(d.afterTitle, 80),
         afterBody: clean(d.afterBody, 200), afterCta: clean(d.afterCta, 30),
       };
+      // Quality gate (generic, every week): copy must be a concrete
+      // worked example. Reject self-describing labels and fragments
+      // so generation retries instead of publishing a demo that
+      // describes itself ("Generic UI" -> "Designed UI", v1 failure).
+      const banned = /generic ui|designed ui|original design|new design|transformed interface|default ai|improved design|ai-generated interface|before design|after design/i;
+      const fields = [spec.beforeTitle, spec.beforeBody, spec.beforeCta, spec.afterTitle, spec.afterBody, spec.afterCta];
+      if (fields.some((f) => banned.test(f))) throw new Error("demo copy is self-describing, not a worked example");
+      if (spec.beforeTitle.split(/\s+/).length < 3 || spec.afterTitle.split(/\s+/).length < 3) throw new Error("demo titles too thin");
+      if (spec.beforeBody.length < 50 || spec.afterBody.length < 50) throw new Error("demo bodies too thin");
+      if (spec.beforeTitle.toLowerCase() === spec.afterTitle.toLowerCase()) throw new Error("demo before/after identical");
+      return spec;
+    }
     case "playground": {
       const transforms = ["slugify", "word-count", "reverse-words", "title-case", "shout", "reading-time"];
       if (!transforms.includes(d.transform as string)) throw new Error("bad transform");
@@ -132,7 +152,10 @@ function buildPrompt(finds: Find[], previousName: string, firstRun: boolean): st
     '- "stepper": 3-6 steps visitor clicks through showing a workflow. Field: steps (array). Best for agents/workflows.',
     '- "tiers": slider across 3-5 tiers showing how output/scale changes. Fields: sliderLabel, tiers (array). Best for models/pricing/scale.',
     "Rules: plain text only in every field. No HTML, no URLs, no markdown, no invented claims beyond the find data. instruction tells the visitor exactly what to do in one sentence.",
-    "Demo copy must be a concrete worked example, never labels describing itself: for before-after, write an actual product hero (specific headline, body and CTA a real landing page would use), not phrases like 'Generic UI' or 'Designed UI'. verdictWhy is one full sentence starting with a capital letter.",
+    "Demo copy must be a concrete worked example, never labels describing itself. BANNED phrases anywhere: 'Generic UI', 'Designed UI', 'original design', 'new design', 'transformed interface', 'default AI'. If a visitor reads only the demo, they must see the tool's effect on real content.",
+    "before-after specifically: invent ONE specific product (name a plausible audience, e.g. invoicing for freelancers, deploys for small teams) and write its real landing-page hero twice. BEFORE = hypey AI-slop copy: buzzwords (supercharge, unlock, revolutionary, cutting-edge, seamless, next level), vague promise, shouty CTA. AFTER = same product, same offer, designed copy: concrete benefit, who it is for, one specific detail or number, calm CTA. Titles 3-8 words, bodies 12-24 words each, CTAs 2-3 words. Example of the standard (do not copy it): beforeTitle 'Supercharge Your Workflow Today!', afterTitle 'Ship the work, skip the busywork.' instruction must tell the visitor to drag the slider.",
+    "Other kinds, same standard: playground sample is a real sentence a user would type; quiz question tests one concrete fact about the tool; stepper steps are the actual commands/actions in order; tiers show concrete output at each level, not 'basic/advanced'.",
+    "verdictWhy is one full sentence starting with a capital letter.",
     'Return ONLY valid JSON, no fences: {"name":"exact find title","what":"one line, what it does","verdict":"Try it" or "Watch it" or "Skip it","verdictWhy":"one sentence why","demo":{"kind":"...","instruction":"...", ...kind fields}}',
     "",
     "Finds:",
@@ -162,7 +185,10 @@ export async function generateTrial(deps: TrialDeps): Promise<Trial> {
   if (!deps.ai) throw new Error("AI binding absent");
   const now = (deps.clock ?? (() => new Date()))();
   const previous = await readTrial(deps.kv);
-  const firstRun = !previous || Boolean(previous.seed);
+  // First run, or regenerating the first trial under a newer prompt
+  // version: still unslop, still Yashwanth's verdict.
+  const firstRun = !previous || Boolean(previous.seed)
+    || (previous.name === SEED_TRIAL.name && (previous.promptVersion ?? 1) < DEMO_PROMPT_VERSION);
   const finds = await deps.finds();
   const prompt = buildPrompt(finds, previous?.name ?? "", firstRun);
   const failures: string[] = [];
@@ -189,6 +215,7 @@ export async function generateTrial(deps: TrialDeps): Promise<Trial> {
         verdictBy: firstRun ? "yashwanth" : "workers-ai",
         verdictWhy: clean(parsed.verdictWhy, 220),
         demo,
+        promptVersion: DEMO_PROMPT_VERSION,
         generatedAt: now.toISOString(),
         model,
       };
@@ -220,7 +247,13 @@ export async function readTrial(kv: Env["RABBIT_HOLE"]): Promise<Trial | null> {
 }
 
 export async function currentTrial(env: Env): Promise<Trial> {
-  return (await readTrial(env.RABBIT_HOLE)) ?? SEED_TRIAL;
+  const trial = await readTrial(env.RABBIT_HOLE);
+  if (!trial) return SEED_TRIAL;
+  // A demo generated under an older prompt version is known-bad
+  // content; serve the concrete seed until regeneration lands
+  // (triggered automatically by page load / cron via isStale).
+  if (!trial.seed && (trial.promptVersion ?? 1) < DEMO_PROMPT_VERSION) return SEED_TRIAL;
+  return trial;
 }
 
 // Self-healing: generate when missing/stale. A KV attempt timestamp
