@@ -12,6 +12,23 @@ export interface Env {
 
 export type Category = "Skill" | "Plugin" | "Dev tool" | "Model" | "Read" | "Fun";
 
+// Card metadata (Day 3): facts reported by the source itself at
+// gather time — never written by the curator model, so a star count
+// or licence on a card is the source's own number, as of the drop
+// date. Every field is optional; a card shows only what its source
+// actually reported.
+export interface FindMeta {
+  stars?: number;      // GitHub stargazers
+  language?: string;   // GitHub primary language
+  license?: string;    // SPDX id (GitHub) or license tag (Hugging Face)
+  likes?: number;      // Hugging Face likes
+  downloads?: number;  // Hugging Face downloads
+  task?: string;       // Hugging Face pipeline tag
+  points?: number;     // Hacker News points
+  comments?: number;   // Hacker News comments
+  reactions?: number;  // DEV reactions
+}
+
 export interface Find {
   category: Category;
   featured?: boolean;
@@ -21,6 +38,11 @@ export interface Find {
   tryThis: string;
   source: string;
   url: string;
+  meta?: FindMeta;
+  // Exact install command from the candidate's README, for the
+  // one-click copy button. Absent when the README gave none —
+  // never invented.
+  install?: string;
 }
 
 export interface Drop {
@@ -42,6 +64,7 @@ export interface Candidate {
   // candidate's own README/model card. Truncated; absent on failure.
   readmeIntro?: string;
   install?: string;
+  meta?: FindMeta;
 }
 
 export interface RefreshStatus {

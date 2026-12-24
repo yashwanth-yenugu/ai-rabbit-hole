@@ -3,7 +3,7 @@
 // candidate set all live here, so refresh.ts only sees finds or an error.
 // Two models for resilience: if the first returns empty or invalid
 // output, the second gets the same prompt.
-import type { Candidate, Category, Curator, Env, Find } from "./types";
+import type { Candidate, Category, Curator, Env, Find, FindMeta } from "./types";
 import { displayDate } from "./dates";
 
 const AI_MODELS = [
@@ -158,6 +158,32 @@ function guardCategory(category: Category, cand: Candidate): Category {
   return "Dev tool";
 }
 
+// Card metadata and the install command are copied from the
+// candidate (source-reported facts), never taken from the model's
+// output. Sanitised here because candidates can also arrive via
+// the local preview route: only finite non-negative counts and
+// short plain strings survive.
+export function metaFrom(cand: Candidate): { meta?: FindMeta; install?: string } {
+  const m = (cand.meta && typeof cand.meta === "object" ? cand.meta : {}) as Record<string, unknown>;
+  const count = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined;
+  const label = (v: unknown) =>
+    typeof v === "string" && v.trim() ? v.trim().slice(0, 40) : undefined;
+  const meta: FindMeta = {};
+  for (const k of ["stars", "likes", "downloads", "points", "comments", "reactions"] as const) {
+    const v = count(m[k]); if (v !== undefined) meta[k] = v;
+  }
+  for (const k of ["language", "license", "task"] as const) {
+    const v = label(m[k]); if (v !== undefined) meta[k] = v;
+  }
+  const install = typeof cand.install === "string" && cand.install.trim()
+    ? cand.install.trim().slice(0, 220) : undefined;
+  return {
+    ...(Object.keys(meta).length ? { meta } : {}),
+    ...(install ? { install } : {}),
+  };
+}
+
 function validate(parsed: unknown, candidates: Candidate[]): Find[] {
   const allowed = new Map(candidates.map((c) => [c.url, c]));
   const finds: Find[] = [];
@@ -188,6 +214,7 @@ function validate(parsed: unknown, candidates: Candidate[]): Find[] {
       tryThis: tryThis.slice(0, 240),
       source: cand.source,
       url: cand.url,
+      ...metaFrom(cand),
     });
     if (finds.length === MAX_FINDS) break;
   }
@@ -307,6 +334,7 @@ export function backfillFinds(finds: Find[], candidates: Candidate[]): Find[] {
       why: (cleanFiller(c.readmeIntro || "") || c.signal).slice(0, 420),
       tryThis: (c.install ? `Run \`${c.install}\`.` : "Open the link and read the first section.").slice(0, 240),
       source: c.source, url: c.url,
+      ...metaFrom(c),
     });
   }
   return out;

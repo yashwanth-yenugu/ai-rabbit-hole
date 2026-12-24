@@ -78,11 +78,21 @@ const githubSource: CandidateSource = {
       const data = await getJson(
         `https://api.github.com/search/repositories?q=${q}&sort=stars&order=desc&per_page=12`,
       );
-      for (const r of asArray(asRecord(data).items)) out.push({
-        title: str(r.full_name), url: str(r.html_url), source: "github.com",
-        signal: `${num(r.stargazers_count)} stars, created ${str(r.created_at).slice(0, 10)}${r.language ? ", " + str(r.language) : ""}`,
-        description: str(r.description),
-      });
+      for (const r of asArray(asRecord(data).items)) {
+        const license = str(asRecord(r.license).spdx_id);
+        out.push({
+          title: str(r.full_name), url: str(r.html_url), source: "github.com",
+          signal: `${num(r.stargazers_count)} stars, created ${str(r.created_at).slice(0, 10)}${r.language ? ", " + str(r.language) : ""}`,
+          description: str(r.description),
+          meta: {
+            stars: num(r.stargazers_count),
+            ...(r.language ? { language: str(r.language) } : {}),
+            // NOASSERTION means GitHub could not identify the
+            // licence; showing it would mislead, so omit it.
+            ...(license && license !== "NOASSERTION" ? { license } : {}),
+          },
+        });
+      }
     }
     const seen = new Set<string>();
     const deduped = out.filter((c) => !seen.has(c.url) && seen.add(c.url));
@@ -103,6 +113,7 @@ const hackerNewsSource: CandidateSource = {
       title: str(h.title), url: str(h.url), source: "news.ycombinator.com",
       signal: `${num(h.points)} points, ${num(h.num_comments)} comments on Hacker News`,
       description: "",
+      meta: { points: num(h.points), comments: num(h.num_comments) },
     }));
   },
 };
@@ -111,11 +122,20 @@ const huggingFaceSource: CandidateSource = {
   name: "hugging-face",
   async gather() {
     const data = await getJson("https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=12");
-    const models = asArray(data).map((m) => ({
-      title: str(m.id), url: "https://huggingface.co/" + str(m.id), source: "huggingface.co",
-      signal: `trending on Hugging Face${m.pipeline_tag ? ", " + str(m.pipeline_tag) : ""}, ${num(m.likes)} likes, ${num(m.downloads)} downloads`,
-      description: "",
-    }));
+    const models = asArray(data).map((m) => {
+      const licenseTag = (Array.isArray(m.tags) ? m.tags : [])
+        .find((t): t is string => typeof t === "string" && t.startsWith("license:"));
+      return {
+        title: str(m.id), url: "https://huggingface.co/" + str(m.id), source: "huggingface.co",
+        signal: `trending on Hugging Face${m.pipeline_tag ? ", " + str(m.pipeline_tag) : ""}, ${num(m.likes)} likes, ${num(m.downloads)} downloads`,
+        description: "",
+        meta: {
+          likes: num(m.likes), downloads: num(m.downloads),
+          ...(m.pipeline_tag ? { task: str(m.pipeline_tag) } : {}),
+          ...(licenseTag ? { license: licenseTag.slice("license:".length) } : {}),
+        },
+      };
+    });
     return enrich(models, (c) => `https://huggingface.co/${c.title}/raw/main/README.md`, 8);
   },
 };
@@ -128,6 +148,7 @@ const devSource: CandidateSource = {
       title: str(a.title), url: str(a.url), source: "dev.to",
       signal: `${num(a.positive_reactions_count)} reactions on DEV`,
       description: str(a.description),
+      meta: { reactions: num(a.positive_reactions_count) },
     }));
   },
 };

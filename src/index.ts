@@ -87,6 +87,8 @@ app.post("/__preview/curate", async (c) => {
       signal: str(o.signal, 90), description: str(o.description, 150),
       ...(str(o.readmeIntro, 400) ? { readmeIntro: str(o.readmeIntro, 400) } : {}),
       ...(str(o.install, 220) ? { install: str(o.install, 220) } : {}),
+      // Sanitised in the curator (metaFrom) before anything stores it.
+      ...(o.meta && typeof o.meta === "object" ? { meta: o.meta as Candidate["meta"] } : {}),
     };
   }).filter((x) => x.title && x.url && x.source);
   const exclude = new Set(

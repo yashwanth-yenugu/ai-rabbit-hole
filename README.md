@@ -49,6 +49,15 @@ The Worker is fully autonomous: no agent, CMS or manual publish
 step. If a run fails, the previous drop stays up and `/health`
 reports the error in `lastRun`.
 
+Each card carries a source badge and the metadata its source
+reported at gather time — GitHub stars/language/licence, Hugging
+Face likes/downloads/task/licence, Hacker News points/comments,
+DEV reactions — plus the drop date. Metadata and the install
+command (taken from the candidate's README, with a one-click copy
+button) are copied deterministically from the candidate during
+validation, never written by the curator model, so counts are the
+source's own numbers as of the drop date.
+
 **Weekly trial demo — also autonomous.** Nobody builds or deploys
 the trial section weekly. After each daily refresh, the scheduled
 handler checks the stored trial in KV (`trial:latest`); if it is

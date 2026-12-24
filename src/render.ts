@@ -34,17 +34,54 @@ const CATEGORY_COLORS: Record<string, string> = {
 const dot = (category: string): string =>
   `<span class="dot" style="background:${CATEGORY_COLORS[category] ?? "#64748b"}" aria-hidden="true"></span>`;
 
-function card(f: Find): string {
+const compact = (n: number): string =>
+  new Intl.NumberFormat("en-GB", { notation: "compact", maximumFractionDigits: 1 }).format(n);
+
+// One-click copy needs an exact command. Stored finds carry it in
+// `install` (from the README). Drops published before that field
+// existed only have it inside the tryThis prose, in backticks —
+// extract that, but only when it plainly starts like an install
+// command, so a quoted phrase never becomes a copy button.
+const INSTALL_START = /^(npm|pnpm|yarn|bun|npx|pip|pipx|uv|cargo|brew|go install|docker|git clone|curl)\b/;
+export function installCommand(f: Find): string | undefined {
+  if (f.install) return f.install;
+  const quoted = f.tryThis.match(/`([^`\n]{3,220})`/);
+  return quoted && INSTALL_START.test(quoted[1].trim()) ? quoted[1].trim() : undefined;
+}
+
+// Source badge + the facts the source reported (stars, language,
+// licence, likes…) + the drop date, so a card still makes sense
+// screenshotted or reached from an archive. Only reported facts
+// render; nothing is estimated.
+function metaRow(f: Find, dropDate: string): string {
+  const m = f.meta ?? {};
+  const items: string[] = [];
+  if (m.stars !== undefined) items.push(`★ ${compact(m.stars)} stars`);
+  if (m.language) items.push(esc(m.language));
+  if (m.task) items.push(esc(m.task));
+  if (m.likes !== undefined) items.push(`♥ ${compact(m.likes)} likes`);
+  if (m.downloads !== undefined) items.push(`${compact(m.downloads)} downloads`);
+  if (m.points !== undefined) items.push(`▲ ${compact(m.points)} points`);
+  if (m.comments !== undefined) items.push(`${compact(m.comments)} comments`);
+  if (m.reactions !== undefined) items.push(`♥ ${compact(m.reactions)} reactions`);
+  if (m.license) items.push(esc(m.license));
+  items.push(esc(dropDate));
+  return `<p class="meta">${items.join('<span class="meta-sep" aria-hidden="true">·</span>')}</p>`;
+}
+
+function card(f: Find, dropDate: string): string {
+  const install = installCommand(f);
   return `<article class="card${f.featured ? " featured" : ""}" data-category="${esc(f.category)}">
     <div class="card-top">
       <span class="category">${dot(f.category)}${esc(f.category)}</span>
-      ${f.featured ? '<span class="badge">Start here</span>' : `<span class="source">${esc(f.source)}</span>`}
+      <span class="card-badges">${f.featured ? '<span class="badge">Start here</span>' : ""}<span class="source-badge">${esc(f.source)}</span></span>
     </div>
     <h3><a href="${esc(f.url)}" rel="noopener" target="_blank">${esc(f.title)}<span class="arrow" aria-hidden="true">↗</span></a></h3>
     <p class="hook">${esc(f.hook)}</p>
     <p class="why">${esc(f.why)}</p>
+    ${metaRow(f, dropDate)}
     ${f.tryThis ? `<p class="try"><strong>Try it:</strong> ${esc(f.tryThis)}</p>` : ""}
-    ${f.featured ? `<p class="source">via ${esc(f.source)}</p>` : ""}
+    ${install ? `<div class="install"><code>${esc(install)}</code><button type="button" class="copy-btn" data-copy="${esc(install)}" aria-label="Copy install command for ${esc(f.title)}">Copy</button></div>` : ""}
   </article>`;
 }
 
@@ -254,8 +291,11 @@ section.finds { padding: 8px 0 0; min-width: 0; }
 .card.featured { grid-column: span 2; border-color: #bfdbfe; background: var(--accent-soft); }
 .card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .category { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; color: var(--ink); }
-.source { font-size: 13px; color: var(--muted); }
-.badge { background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; }
+.card-badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.source-badge { background: var(--surface-soft); border: 1px solid var(--line); color: var(--body); font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+.badge { background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
+.meta { margin: 0 0 14px; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.meta-sep { opacity: 0.6; }
 .card h3 { font-size: 20px; line-height: 1.3; letter-spacing: -0.01em; margin: 0 0 10px; font-weight: 700; overflow-wrap: break-word; }
 .card.featured h3 { font-size: 26px; }
 .card h3 a { color: var(--ink); text-decoration: none; }
@@ -268,7 +308,20 @@ section.finds { padding: 8px 0 0; min-width: 0; }
   font-size: 14px; color: var(--body);
 }
 .try strong { color: var(--accent-dark); }
-.card.featured .source { margin: 12px 0 0; }
+.install { display: flex; align-items: stretch; gap: 8px; margin-top: 12px; }
+.install code {
+  flex: 1 1 auto; min-width: 0; overflow-x: auto; white-space: nowrap;
+  background: var(--surface-soft); border: 1px solid var(--line); border-radius: 10px;
+  padding: 9px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px; color: var(--ink);
+}
+.copy-btn {
+  flex: none; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  padding: 0 14px; min-height: 40px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--accent-dark);
+}
+.copy-btn:hover { border-color: var(--accent); }
+.copy-btn.copied { background: #ecfdf5; border-color: #059669; color: #065f46; }
 .showing { color: var(--muted); font-size: 14px; margin: 20px 0 0; }
 
 /* Trial of the week: sticky showcase card. No verdict — a visitor
@@ -427,7 +480,7 @@ footer p { margin: 0; }
         ${categories.map((c) => `<button type="button" data-filter="${esc(c)}" aria-pressed="false">${dot(c)}${esc(c)} <span class="count">${countFor(c)}</span></button>`).join("\n        ")}
       </div>
       <div class="grid">
-        ${finds.map(card).join("\n        ")}
+        ${finds.map((f) => card(f, dropDate)).join("\n        ")}
       </div>
       <p class="showing" id="showing" aria-live="polite">Showing all ${finds.length} finds.</p>
     </section>
@@ -486,6 +539,22 @@ footer p { margin: 0; }
     showing.textContent = f === "All"
       ? "Showing all " + visible + " finds."
       : "Showing " + visible + " " + f + (visible === 1 ? " find." : " finds.");
+  }));
+  // One-click copy for install commands, with visible feedback.
+  document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+    const text = b.dataset.copy;
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; }
+    catch {
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      try { ok = document.execCommand("copy"); } catch { ok = false; }
+      ta.remove();
+    }
+    b.textContent = ok ? "Copied ✓" : "Copy failed";
+    b.classList.toggle("copied", ok);
+    setTimeout(() => { b.textContent = "Copy"; b.classList.remove("copied"); }, 2000);
   }));
   // Trial demo interactions. Specs come from Workers AI via KV;
   // behaviour here is fixed, trusted code for each demo kind.
