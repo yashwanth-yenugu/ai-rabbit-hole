@@ -140,7 +140,7 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
         if (candidates.length < 12) {
           throw new Error("only " + candidates.length + " candidates gathered");
         }
-        const { finds, model } = await deps.curator.curate(candidates, today);
+        const { finds, model, review } = await deps.curator.curate(candidates, today);
         await deps.store.publish({
           isoDate: today, date: displayDate(today), finds, model,
           generatedAt: clock().toISOString(),
@@ -149,6 +149,7 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
         status.finds = finds.length;
         status.pick = finds[0].title;
         status.model = model;
+        if (review) status.review = review;
       }
     } catch (err) {
       status.result = "error";

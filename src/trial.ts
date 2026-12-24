@@ -14,7 +14,7 @@ import type { DemoSpec, Env, Find, Trial } from "./types";
 
 const AI_MODELS = [
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-  "@cf/meta/llama-3.1-8b-instruct-fp8",
+  "@cf/meta/llama-4-scout-17b-16e-instruct",
 ];
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const ATTEMPT_GATE_MS = 6 * 60 * 60 * 1000; // page-load trigger throttle

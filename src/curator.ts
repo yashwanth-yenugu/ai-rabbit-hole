@@ -8,9 +8,30 @@ import { displayDate } from "./dates";
 
 const AI_MODELS = [
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-  "@cf/meta/llama-3.1-8b-instruct-fp8",
+  // Was llama-3.1-8b until its 2026-11-20 deprecation (found by the
+  // reviewer preview returning 410); Scout is the live fallback.
+  "@cf/meta/llama-4-scout-17b-16e-instruct",
 ];
+// Reviewer: different family from the curator (Mistral vs Llama) so
+// it is not grading its own homework, mid-size for speed/cost.
+const REVIEWER_MODEL = "@cf/mistralai/mistral-small-3.1-24b-instruct";
 const CATEGORIES: Category[] = ["Skill", "Plugin", "Dev tool", "Model", "Read", "Fun"];
+
+// Dynamic drop size (Yashwanth, 24 Dec 2026: "Why cap to 12? Keep it
+// dynamic!"). The count follows candidate quality, not a quota: at
+// least MIN so a thin day still reads as a drop, at most MAX so a
+// strong day is generous without becoming a directory listing (and
+// output stays within the model's token budget). Composition rules
+// are proportional shares of whatever count is chosen.
+export const MIN_FINDS = 8;
+export const MAX_FINDS = 18;
+const shareCap = (share: number, n: number) => Math.max(2, Math.ceil(share * n));
+export const capsFor = (n: number) => ({
+  github: shareCap(0.5, n),      // GitHub at most half the drop
+  devTool: shareCap(0.4, n),     // Dev tool at most ~40%
+  read: shareCap(0.35, n),       // Read at most ~35%
+  model: shareCap(0.25, n),      // Model at most ~25%
+});
 
 // Banned filler: generic padding the model defaults to. Enforced in
 // the prompt and again in validate() so it cannot reach the page.
@@ -60,8 +81,8 @@ export const BANNED_FILLER = [
 function buildPrompt(candidates: Candidate[], isoDate: string): string {
   return [
     `You curate "The AI Rabbit Hole", a personal engineering lab page: a daily drop of new, innovative and fun things in AI that one full-stack developer is experimenting with in public. Today is ${displayDate(isoDate)}.`,
-    "From the candidates below, pick the 12 most interesting and varied. This is not a tools list: mix things to try with interesting news and articles to read. Skip listicles, marketing, duplicates and anything whose appeal you cannot explain from the candidate data alone.",
-    "Composition quotas (hard rules): at most 6 finds from github.com; at most 5 categorised Dev tool; at most 4 categorised Read; at most 3 categorised Model; at least 2 categorised Read when article candidates exist; at least 2 from news.ycombinator.com, at least 1 from dev.to and at least 1 from huggingface.co when candidates from those sources are present.",
+    "From the candidates below, select every candidate that genuinely earns a slot — the count is dynamic, not a quota. A strong day might carry 15-18 finds, a thin day 8-10. Include a candidate only when you can write a concrete hook, why and tryThis for it from the candidate data alone; do not pad the list to reach a number, and do not truncate strong candidates to hit one either. This is not a tools list: mix things to try with interesting news and articles to read. Skip listicles, marketing and duplicates.",
+    `Composition quotas (hard rules, as shares of however many finds you select, ${MIN_FINDS}-${MAX_FINDS} total): at most half from github.com; at most 40% categorised Dev tool; between 15% and 35% categorised Read (at least 2 when article candidates exist); at most 25% categorised Model; at least 2 from news.ycombinator.com, at least 1 from dev.to and at least 1 from huggingface.co when candidates from those sources are present.`,
     "",
     "Category definitions — apply them strictly:",
     "- Skill: a reusable agent skill, prompt pack, or instruction set an AI agent loads (e.g. a SKILL.md collection).",
@@ -90,7 +111,7 @@ function buildPrompt(candidates: Candidate[], isoDate: string): string {
     "- tryThis: one concrete first step; for a Read, the specific claim or section to look for, not an install command. When the candidate has an install field, base tryThis on that exact command/snippet. When it has readmeIntro, ground the step in what the README actually says. Never write vague steps like exploring features.",
     "Rules: use ONLY the candidates given, with their exact title and url.",
     `Return ONLY valid JSON, no markdown fences, in this shape: {"finds":[{"categoryReason":"private evidence sentence","category":"one of ${CATEGORIES.join(", ")}","featured":true,"title":"exact candidate title","hook":"one sentence, what it is","why":"one or two sentences, why it matters, grounded in the signal","tryThis":"one concrete thing to try","source":"candidate source","url":"exact candidate url"}]}`,
-    "Exactly 12 finds. The first is the pick of the drop with featured true; the rest featured false.",
+    `Between ${MIN_FINDS} and ${MAX_FINDS} finds — however many earn their slot. Order strongest first: the first is the pick of the drop with featured true; the rest featured false.`,
     "",
     "Candidates:",
     JSON.stringify(candidates),
@@ -157,19 +178,6 @@ function validate(parsed: unknown, candidates: Candidate[]): Find[] {
       (cand.install ? `Run \`${cand.install}\`.` : "Open the link and read the first section.");
     if (!hook || !why || !tryThis) continue;
     const category = guardCategory(f.category as Category, cand);
-    // Composition caps enforced in code, not just the prompt.
-    if (cand.source === "github.com" &&
-        finds.filter((x) => x.source === "github.com").length >= 6 &&
-        candidates.some((c) => c.source !== "github.com")) continue;
-    if (category === "Dev tool" &&
-        finds.filter((x) => x.category === "Dev tool").length >= 5) continue;
-    // Balance caps the other way too: the 24 Dec preview swung to
-    // 7 Read / 4 Model / 1 Dev tool, which is a reading list, not a lab.
-    if (category === "Read" &&
-        finds.filter((x) => x.category === "Read").length >= 4 &&
-        candidates.some((c) => c.source === "github.com")) continue;
-    if (category === "Model" &&
-        finds.filter((x) => x.category === "Model").length >= 3) continue;
     if (finds.some((x) => x.url === cand.url)) continue;
     finds.push({
       category,
@@ -181,9 +189,45 @@ function validate(parsed: unknown, candidates: Candidate[]): Find[] {
       source: cand.source,
       url: cand.url,
     });
-    if (finds.length === 12) break;
+    if (finds.length === MAX_FINDS) break;
   }
-  if (finds.length < 8) throw new Error("curated only " + finds.length + " valid finds");
+  // Proportional caps enforced in code, not just the prompt: trim
+  // the weakest (latest) finds contributing to a violated share,
+  // never below MIN_FINDS and never a sole source/category minimum.
+  const count = (pred: (f: Find) => boolean) => finds.filter(pred).length;
+  const protectedFind = (f: Find) =>
+    f.featured ||
+    (f.source === "news.ycombinator.com" && count((x) => x.source === f.source) <= 2) ||
+    (f.source === "dev.to" && count((x) => x.source === f.source) <= 1) ||
+    (f.source === "huggingface.co" && count((x) => x.source === f.source) <= 1) ||
+    (f.category === "Read" && count((x) => x.category === "Read") <= 2);
+  let trimmed = true;
+  while (trimmed && finds.length > MIN_FINDS) {
+    trimmed = false;
+    const caps = capsFor(finds.length);
+    const violations: ((f: Find) => boolean)[] = [];
+    if (count((f) => f.source === "github.com") > caps.github &&
+        candidates.some((c) => c.source !== "github.com"))
+      violations.push((f) => f.source === "github.com");
+    if (count((f) => f.category === "Dev tool") > caps.devTool)
+      violations.push((f) => f.category === "Dev tool");
+    if (count((f) => f.category === "Read") > caps.read &&
+        candidates.some((c) => c.source === "github.com"))
+      violations.push((f) => f.category === "Read");
+    if (count((f) => f.category === "Model") > caps.model)
+      violations.push((f) => f.category === "Model");
+    for (const violates of violations) {
+      for (let i = finds.length - 1; i > 0; i--) {
+        if (violates(finds[i]) && !protectedFind(finds[i])) {
+          finds.splice(i, 1); trimmed = true; break;
+        }
+      }
+      if (trimmed) break;
+    }
+  }
+  finds.forEach((f, i) => { f.featured = i === 0; });
+  if (finds.length < MIN_FINDS)
+    throw new Error("curated only " + finds.length + " valid finds");
   return finds;
 }
 
@@ -204,22 +248,26 @@ export function compositionIssues(finds: Find[], candidates: Candidate[]): strin
   const articles = avail("news.ycombinator.com") + avail("dev.to");
   if (articles >= 2 && finds.filter((f) => f.category === "Read").length < 2)
     issues.push("need at least 2 finds categorised Read (news/articles)");
-  if (have("github.com") > 6) issues.push("at most 6 finds from github.com");
-  if (finds.filter((f) => f.category === "Dev tool").length > 5)
-    issues.push("at most 5 finds categorised Dev tool");
-  if (finds.filter((f) => f.category === "Read").length > 4)
-    issues.push("at most 4 finds categorised Read");
-  if (finds.filter((f) => f.category === "Model").length > 3)
-    issues.push("at most 3 finds categorised Model");
+  const caps = capsFor(finds.length);
+  if (finds.length < MIN_FINDS || finds.length > MAX_FINDS)
+    issues.push(`between ${MIN_FINDS} and ${MAX_FINDS} finds (have ${finds.length})`);
+  if (have("github.com") > caps.github)
+    issues.push(`at most half the finds from github.com (max ${caps.github} of ${finds.length})`);
+  if (finds.filter((f) => f.category === "Dev tool").length > caps.devTool)
+    issues.push(`at most 40% categorised Dev tool (max ${caps.devTool} of ${finds.length})`);
+  if (finds.filter((f) => f.category === "Read").length > caps.read)
+    issues.push(`at most 35% categorised Read (max ${caps.read} of ${finds.length})`);
+  if (finds.filter((f) => f.category === "Model").length > caps.model)
+    issues.push(`at most 25% categorised Model (max ${caps.model} of ${finds.length})`);
   return issues;
 }
 
-// Deterministic backfill: the model stochastically returns 9-11
-// usable finds after caps (24 Dec previews). Top up to exactly 12
-// from unchosen candidates with grounded copy (description/signal/
-// install), respecting every cap and preferring missing sources.
+// Deterministic backfill: only up to the MIN_FINDS floor, never
+// padding a quality-sized set toward a quota. Grounded copy
+// (description/signal/install), proportional caps respected,
+// missing sources preferred.
 export function backfillFinds(finds: Find[], candidates: Candidate[]): Find[] {
-  if (finds.length >= 12) return finds;
+  if (finds.length >= MIN_FINDS) return finds;
   const out = [...finds];
   const chosen = new Set(out.map((f) => f.url));
   const guess = (c: Candidate): Category => {
@@ -230,11 +278,12 @@ export function backfillFinds(finds: Find[], candidates: Candidate[]): Find[] {
     if (/extension|plugin|mcp server/.test(t)) return "Plugin";
     return "Dev tool";
   };
+  const caps = capsFor(MIN_FINDS);
   const capOk = (c: Candidate, cat: Category) =>
-    !(c.source === "github.com" && out.filter((f) => f.source === "github.com").length >= 6) &&
-    !(cat === "Dev tool" && out.filter((f) => f.category === "Dev tool").length >= 5) &&
-    !(cat === "Read" && out.filter((f) => f.category === "Read").length >= 4) &&
-    !(cat === "Model" && out.filter((f) => f.category === "Model").length >= 3);
+    !(c.source === "github.com" && out.filter((f) => f.source === "github.com").length >= caps.github) &&
+    !(cat === "Dev tool" && out.filter((f) => f.category === "Dev tool").length >= caps.devTool) &&
+    !(cat === "Read" && out.filter((f) => f.category === "Read").length >= caps.read) &&
+    !(cat === "Model" && out.filter((f) => f.category === "Model").length >= caps.model);
   // Prefer sources/categories the set is missing, then candidate order.
   const rank = (c: Candidate) => {
     const missingSource = out.some((f) => f.source === c.source) ? 1 : 0;
@@ -243,14 +292,14 @@ export function backfillFinds(finds: Find[], candidates: Candidate[]): Find[] {
   const pool = candidates.filter((c) => !chosen.has(c.url))
     .sort((a, b) => rank(a) - rank(b));
   for (const relax of [false, true]) for (const c of pool) {
-    if (out.length >= 12) break;
+    if (out.length >= MIN_FINDS) break;
     if (out.some((f) => f.url === c.url)) continue;
     const category = guess(c);
-    // Second pass relaxes category caps (never the GitHub source cap)
-    // so a cap-saturated set still reaches exactly 12.
+    // Second pass relaxes category caps (never the GitHub source
+    // cap) so a cap-saturated set still reaches the floor.
     if (!relax && !capOk(c, category)) continue;
     if (relax && c.source === "github.com" &&
-        out.filter((f) => f.source === "github.com").length >= 6 &&
+        out.filter((f) => f.source === "github.com").length >= caps.github &&
         pool.some((x) => x.source !== "github.com" && !out.some((f) => f.url === x.url))) continue;
     out.push({
       category, featured: false, title: c.title,
@@ -263,6 +312,49 @@ export function backfillFinds(finds: Find[], candidates: Candidate[]): Find[] {
   return out;
 }
 
+
+// --- Reviewer agent (Yashwanth, 24 Dec 2026) ---
+// A second Workers AI call edits the curator's draft like a human
+// editor, then the curator revises once. One loop only (cron time/
+// cost); deterministic validation still has final say; any reviewer
+// failure publishes the curator draft unchanged.
+export interface ReviewFeedback {
+  verdict: string;
+  issues: { title: string; issue: string }[];
+  dropIssues: string[];
+}
+
+export function buildReviewPrompt(finds: Find[], candidates: Candidate[]): string {
+  return [
+    "You are the editor reviewing tomorrow's draft drop for a personal engineering lab page. Be specific and unsparing; do not rewrite, only flag.",
+    "Check: (1) category correctness — Model ONLY for actual weights/checkpoints/architecture (never 3D modeling, IAM/RBAC, annotation apps, reverse-engineering); Read for news/articles, never for a GitHub repo; (2) filler or repetitive phrasing across finds; (3) accurate nouns (CLI/app/platform, not default 'library'); (4) composition/diversity — source and category shares, at least 2 Reads; (5) weak or padded picks that do not earn their slot; (6) overlap or near-duplicates within the drop; (7) whether the count fits the quality — too many weak finds, or strong candidates left out.",
+    `Count must stay ${MIN_FINDS}-${MAX_FINDS}; shares: GitHub at most half, Dev tool at most 40%, Read 15-35%, Model at most 25%.`,
+    'Return ONLY valid JSON: {"verdict":"one sentence overall","issues":[{"title":"exact find title","issue":"what is wrong and the fix"}],"dropIssues":["drop-level problem"]}. Empty arrays if clean.',
+    "",
+    "Draft finds:",
+    JSON.stringify(finds),
+    "",
+    "Candidates not chosen (possible swaps):",
+    JSON.stringify(candidates.filter((c) => !finds.some((f) => f.url === c.url))
+      .map((c) => ({ title: c.title, source: c.source, description: c.description }))),
+  ].join("\n");
+}
+
+export function parseReview(out: unknown): ReviewFeedback {
+  const parsed = parseResponse(out) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v.slice(0, 300) : "");
+  const issues = (Array.isArray(parsed.issues) ? parsed.issues : [])
+    .map((i) => {
+      const o = (i && typeof i === "object" ? i : {}) as Record<string, unknown>;
+      return { title: str(o.title), issue: str(o.issue) };
+    })
+    .filter((i) => i.issue)
+    .slice(0, 20);
+  const dropIssues = (Array.isArray(parsed.dropIssues) ? parsed.dropIssues : [])
+    .map(str).filter(Boolean).slice(0, 10);
+  return { verdict: str(parsed.verdict) || "no verdict", issues, dropIssues };
+}
+
 export function workersAiCurator(ai: Env["AI"]): Curator {
   return {
     async curate(candidates, isoDate) {
@@ -272,7 +364,7 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
         const call = async (content: string): Promise<Find[]> => {
           const out: unknown = await ai.run(model as "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
             messages: [{ role: "user", content }],
-            max_tokens: 4000,
+            max_tokens: 6000, // headroom for an 18-find day
           });
           return validate(parseResponse(out), candidates);
         };
@@ -280,28 +372,22 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
           // Empty/invalid output falls through to the next model;
           // the repair pass is only for usable-but-unbalanced sets.
           let finds: Find[] | null = await call(prompt);
-          // Repair passes: validation caps can shrink a set below 12
-          // (24 Dec preview returned 9), and minimums can be missed.
-          // Name exactly what is wrong; keep whichever attempt scores
-          // best (fewest issues, then most finds).
-          // Exactly 12 first, then fewest composition issues.
+          // Repair passes only for composition problems (missed
+          // minimums, violated shares) — never to chase a count.
+          // Keep whichever attempt has fewest issues; ties keep the
+          // larger quality-sized set.
           const score = (f: Find[]) =>
-            Math.abs(12 - f.length) * 100 + compositionIssues(f, candidates).length;
+            compositionIssues(f, candidates).length * 100 - f.length;
           for (let attempt = 0; attempt < 2; attempt++) {
             const issues = compositionIssues(finds, candidates);
-            if (!issues.length && finds.length >= 12) break;
-            const problems = [
-              ...(finds.length < 12
-                ? [`only ${finds.length} valid finds survived validation; exactly 12 are required`]
-                : []),
-              ...issues,
-            ];
+            if (!issues.length) break;
+            const problems = issues;
             const repair = prompt + "\n\nYour previous selection broke these rules: " +
               problems.join("; ") +
               ". Already chosen (keep the good ones, replace the rest): " +
               finds.map((f) => `${f.title} [${f.category}, ${f.source}]`).join(", ") +
-              ". Return a corrected set of exactly 12 distinct finds obeying every quota: " +
-              "at most 6 github.com, at most 5 Dev tool, at most 4 Read, at most 3 Model, " +
+              `. Return a corrected set of ${MIN_FINDS}-${MAX_FINDS} distinct finds — however many earn their slot, no padding — obeying every quota: ` +
+              "at most half github.com, at most 40% Dev tool, 15-35% Read, at most 25% Model, " +
               "at least 2 news.ycombinator.com, at least 1 dev.to, at least 1 huggingface.co, at least 2 Read.";
             try {
               const repaired = await call(repair);
@@ -309,8 +395,44 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
               else break;
             } catch { break; /* keep best usable attempt */ }
           }
-          if (finds && finds.length >= 8)
-            return { finds: backfillFinds(finds, candidates), model };
+          if (finds && finds.length >= MIN_FINDS) {
+            // One review-revision loop; graceful degradation to the
+            // curator draft on any reviewer/revision failure.
+            let review = "reviewer skipped";
+            try {
+              const reviewerModel = model === REVIEWER_MODEL ? AI_MODELS[0] : REVIEWER_MODEL;
+              const reviewOut: unknown = await ai.run(
+                reviewerModel as "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+                  messages: [{ role: "user", content: buildReviewPrompt(finds, candidates) }],
+                  max_tokens: 2000,
+                });
+              const feedback = parseReview(reviewOut);
+              const issueCount = feedback.issues.length + feedback.dropIssues.length;
+              if (!issueCount) {
+                review = `reviewer ${reviewerModel}: clean — ${feedback.verdict}`;
+              } else {
+                const revise = prompt +
+                  "\n\nYour draft was reviewed by an editor. Draft: " +
+                  JSON.stringify(finds) +
+                  "\nEditor verdict: " + feedback.verdict +
+                  "\nPer-find issues: " + feedback.issues.map((i) => `${i.title}: ${i.issue}`).join("; ") +
+                  "\nDrop-level issues: " + feedback.dropIssues.join("; ") +
+                  `\nReturn the full revised set (${MIN_FINDS}-${MAX_FINDS} finds, dynamic count): swap, drop, rewrite or re-tag to address every issue; keep what the editor did not flag.`;
+                const revised = await call(revise);
+                if (compositionIssues(revised, candidates).length <=
+                    compositionIssues(finds, candidates).length) {
+                  review = `reviewer ${reviewerModel}: ${feedback.verdict} (${issueCount} issues, revised ${finds.length}->${revised.length} finds)`;
+                  finds = revised;
+                } else {
+                  review = `reviewer ${reviewerModel}: ${feedback.verdict} (${issueCount} issues, revision rejected by validation, draft kept)`;
+                }
+              }
+            } catch (err) {
+              review = "reviewer failed, draft published: " +
+                String((err as Error)?.message || err).slice(0, 120);
+            }
+            return { finds: backfillFinds(finds, candidates), model, review: review.slice(0, 300) };
+          }
           throw new Error("no usable curation");
         } catch (err) {
           failures.push(model + ": " + String((err as Error)?.message || err).slice(0, 200));

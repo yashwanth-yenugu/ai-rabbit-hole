@@ -71,7 +71,9 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
   const candidates = fakeCandidates(15);
   let calls = 0;
   const ai = {
-    run: async () => {
+    run: async (model, input) => {
+      if (input.messages[0].content.includes("You are the editor reviewing"))
+        return { response: { verdict: "Clean.", issues: [], dropIssues: [] } };
       calls++;
       if (calls === 1) return { response: "" };
       const finds = candidates.slice(0, 12).map((c, i) => ({
@@ -84,8 +86,8 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
     },
   };
   const { finds, model } = await workersAiCurator(ai).curate(candidates, "2026-12-24");
-  assertEq(calls === 2 && model.includes("8b"), "AI fallback to second model");
-  assertEq(finds.length === 12 && finds[0].featured, "validation filters invented finds");
+  assertEq(calls === 2 && model.includes("scout"), "AI fallback to second model");
+  assertEq(finds.length >= 8 && finds.length <= 18 && finds[0].featured, "validation filters invented finds");
 }
 // --- Weekly trial pipeline: generation, validation, staleness ---
 import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchToolInstructions } from "../src/trial.ts";
@@ -163,7 +165,7 @@ import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchT
     why: "Grounded reason.", tryThis: "Run it once.",
   })) };
   const finds = validate(raw, cands);
-  assertEq(finds.length === 12, "day1 validation keeps 12 finds");
+  assertEq(finds.length >= MIN_FINDS && finds.length <= MAX_FINDS, "validation keeps a dynamic count in range");
   assertEq(finds[0].category === "Dev tool", "Model guard re-tags 3D modeling tool");
   assertEq(!("categoryReason" in finds[0]), "categoryReason stripped from stored find");
   assertEq(!finds[1].hook.toLowerCase().includes("comprehensive"), "banned filler sentence stripped");
@@ -182,7 +184,7 @@ import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchT
 
 // --- Day 2: cross-day dedupe, clustering, diversity, Read ---
 import { selectCandidates, isNearDuplicate } from "../src/refresh.ts";
-import { compositionIssues, backfillFinds } from "../src/curator.ts";
+import { compositionIssues, backfillFinds, MIN_FINDS, MAX_FINDS, capsFor } from "../src/curator.ts";
 {
   const mk = (title, url, source) => ({ title, url, source, signal: "s", description: "d" });
   const gh = Array.from({length: 24}, (_, i) => mk(`owner${i}/repo${i}`, `https://github.com/owner${i}/repo${i}`, "github.com"));
@@ -219,8 +221,9 @@ import { compositionIssues, backfillFinds } from "../src/curator.ts";
     hook: "Concrete hook.", why: i === 0 ? "It provides a convenient way to do things. Real reason here." : "Real reason.",
     tryThis: "Do the thing." })) };
   const finds = validate(raw, cands);
-  assertEq(finds.filter((f) => f.source === "github.com").length <= 6, "github cap 6 enforced in validate");
-  assertEq(finds.filter((f) => f.category === "Dev tool").length <= 5, "Dev tool cap 5 enforced");
+  assertEq(finds.length >= MIN_FINDS && finds.length <= MAX_FINDS, "dynamic count in range");
+  assertEq(finds.filter((f) => f.source === "github.com").length <= capsFor(finds.length).github, "github share cap enforced in validate");
+  assertEq(finds.filter((f) => f.category === "Dev tool").length <= capsFor(finds.length).devTool, "Dev tool share cap enforced");
   assertEq(finds.filter((f) => f.category === "Read").length >= 2, "HN/DEV articles become Read");
   assertEq(!JSON.stringify(finds).includes("convenient way"), "new filler stripped");
   assertEq(compositionIssues(finds, cands).length === 0, "composition minimums satisfied");
@@ -229,15 +232,56 @@ import { compositionIssues, backfillFinds } from "../src/curator.ts";
     title: c.title, url: c.url, source: c.source, hook: "Concrete hook.",
     why: "Real reason. It is worth exploring.", tryThis: "Do the thing." })) };
   const finds2 = validate(raw2, cands);
-  assertEq(finds2.filter((f) => f.category === "Read").length <= 4, "Read cap 4 enforced");
-  assertEq(finds2.filter((f) => f.category === "Model").length <= 3, "Model cap 3 enforced");
+  assertEq(finds2.filter((f) => f.category === "Read").length <= capsFor(finds2.length).read, "Read share cap enforced");
+  assertEq(finds2.filter((f) => f.category === "Model").length <= capsFor(finds2.length).model, "Model share cap enforced");
   assertEq(!finds2.some((f) => f.source === "github.com" && f.category === "Read"), "github repo never Read");
   assertEq(!JSON.stringify(finds2).includes("worth exploring"), "preview filler stripped");
-  const topped = backfillFinds(finds.slice(0, 9), cands);
-  assertEq(topped.length === 12, "backfill tops up to exactly 12");
-  assertEq(new Set(topped.map((f) => f.url)).size === 12, "backfill adds no duplicates");
+  // Backfill only to the floor; a quality-sized set is never padded.
+  const topped = backfillFinds(finds.slice(0, 6), cands);
+  assertEq(topped.length === MIN_FINDS, "backfill tops up only to the minimum");
+  assertEq(new Set(topped.map((f) => f.url)).size === topped.length, "backfill adds no duplicates");
+  assertEq(backfillFinds(finds.slice(0, 9), cands).length === 9, "backfill does not pad beyond quality");
   const prompt = buildPrompt(cands, "2026-12-25");
-  assertEq(prompt.includes("at most 6 finds from github.com") && prompt.includes("Read: news"), "prompt carries quotas and Read definition");
+  assertEq(prompt.includes("count is dynamic") && prompt.includes("do not pad"), "prompt asks for dynamic count");
+  assertEq(prompt.includes("at most half from github.com") && prompt.includes("Read: news"), "prompt carries proportional quotas and Read definition");
+  assertEq(!prompt.includes("Exactly 12"), "prompt has no fixed 12 cap");
+}
+
+// --- Reviewer agent: feedback parsing, revision, failure fallback ---
+import { parseReview, buildReviewPrompt } from "../src/curator.ts";
+{
+  const fb = parseReview({ response: { verdict: "Two weak picks.", dropIssues: ["too many Dev tools"],
+    issues: [{ title: "c1", issue: "padded, drop it" }, { title: "", issue: "" }, "junk"] } });
+  assertEq(fb.verdict === "Two weak picks." && fb.issues.length === 1 && fb.dropIssues.length === 1,
+    "reviewer feedback parsed and sanitised");
+  const candidates = fakeCandidates(15);
+  const draftFinds = candidates.slice(0, 10).map((c, i) => ({
+    category: ["Skill", "Plugin", "Fun", "Dev tool"][i % 4], title: c.title, hook: "h", why: "w",
+    tryThis: "t", source: c.source, url: c.url }));
+  assertEq(buildReviewPrompt(draftFinds.map((f, i) => ({ ...f, featured: i === 0 })), candidates)
+    .includes("editor reviewing"), "review prompt frames editor role");
+  // Revision applied: reviewer flags c9, curator revises without it.
+  let stage = 0;
+  const ai = { run: async (model, input) => {
+    const prompt = input.messages[0].content;
+    if (prompt.includes("You are the editor reviewing")) {
+      assertEq(model.includes("mistral"), "reviewer uses a different-family model");
+      return { response: { verdict: "One padded pick.", issues: [{ title: "c9", issue: "weak, drop" }], dropIssues: [] } };
+    }
+    stage++;
+    const finds = stage === 1 ? draftFinds : draftFinds.slice(0, 9);
+    return { response: { finds } };
+  } };
+  const out = await workersAiCurator(ai).curate(candidates, "2026-12-25");
+  assertEq(out.finds.length === 9 && !out.finds.some((f) => f.title === "c9"), "revision drops flagged find");
+  assertEq(out.review.includes("revised 10->9"), "review summary records revision");
+  // Reviewer failure: draft publishes unchanged.
+  const ai2 = { run: async (model, input) => {
+    if (input.messages[0].content.includes("You are the editor reviewing")) throw new Error("reviewer down");
+    return { response: { finds: draftFinds } };
+  } };
+  const out2 = await workersAiCurator(ai2).curate(candidates, "2026-12-25");
+  assertEq(out2.finds.length === 10 && out2.review.includes("reviewer failed"), "reviewer failure falls back to draft");
 }
 
 console.log("INTERFACE TESTS PASSED");
@@ -258,14 +302,17 @@ const env = {
       if (prompt.includes("weekly trial demo")) {
         return { response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag the slider and judge.", demo: { kind: "before-after", instruction: "Drag the slider to reveal the redesign.", beforeTitle: "Supercharge Your Workflow!", beforeBody: "Unlock the revolutionary all-in-one platform that takes your productivity to the next level, seamlessly.", beforeCta: "Get Started Free", afterTitle: "Ship the work, skip the busywork.", afterBody: "Tasks, docs and decisions in one place for small teams — set up in minutes, no migration required.", afterCta: "Start free" } } };
       }
+      if (prompt.includes("You are the editor reviewing")) {
+        return { response: { verdict: "Clean, balanced drop.", issues: [], dropIssues: [] } };
+      }
       const candidates = JSON.parse(prompt.slice(prompt.indexOf("Candidates:\n") + 12));
       console.log("candidates in prompt:", candidates.length);
       // Echo a quota-respecting set, as a competent curator would.
       const finds = [];
-      const cap = { Read: 4, Model: 3, "Dev tool": 5 };
+      const cap = { Read: 5, Model: 4, "Dev tool": 6 };
       for (const c of candidates) {
-        if (finds.length === 12) break;
-        if (c.source === "github.com" && finds.filter((f) => f.source === "github.com").length >= 6) continue;
+        if (finds.length === 15) break;
+        if (c.source === "github.com" && finds.filter((f) => f.source === "github.com").length >= 7) continue;
         const category = c.source === "huggingface.co" ? "Model"
           : (c.source === "dev.to" || c.source === "news.ycombinator.com") ? "Read"
           : ["Dev tool", "Skill", "Plugin", "Fun"][finds.length % 4];
@@ -300,7 +347,7 @@ console.log("home status:", home.status, "bytes:", html.length, "linkedin:", htm
 const assert = (cond, msg) => { if (!cond) { console.error("FAIL:", msg); process.exit(1); } };
 const status = JSON.parse(kv.get("status:last-run"));
 assert(status.result === "published", "scheduled run published, got " + status.result);
-assert(drop?.finds?.length === 12, "12 finds published");
+assert(drop?.finds?.length >= 8 && drop?.finds?.length <= 18, "dynamic count published, got " + drop?.finds?.length);
 const www = await worker.fetch(new Request("https://www.futurevest.online/api/finds?x=1"), env);
 assert(www.status === 301 && www.headers.get("location") === "https://futurevest.online/api/finds?x=1", "www -> apex 301");
 const missing = await worker.fetch(new Request("https://futurevest.online/nope"), env);
@@ -315,8 +362,9 @@ const previewOn = await worker.fetch(
   new Request("http://localhost/__preview/curate", { method: "POST", body: previewBody }),
   { ...env, PREVIEW_CURATE: "1" });
 const previewJson = await previewOn.json();
-assert(previewOn.status === 200 && previewJson.published === false && previewJson.finds.length === 12,
-  "preview curates 12 finds and publishes nothing");
+assert(previewOn.status === 200 && previewJson.published === false &&
+  previewJson.finds.length >= 8 && previewJson.finds.length <= 18,
+  "preview curates a dynamic count and publishes nothing");
 assert(kv.get("drop:latest") === kvBefore, "preview leaves stored drop untouched");
 // Public-page contract: trial shown WITH demo, filter present,
 // identity in the hero (name in <h1> exactly once in visible markup).

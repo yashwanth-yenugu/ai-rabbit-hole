@@ -35,9 +35,11 @@ Cron Triggers fire at 08:50, 09:50 and 10:20 IST (03:20, 04:20 and
 04:50 UTC; the later two are idempotent retries). The scheduled
 handler gathers candidates from public sources (GitHub search for
 new ai-agents/mcp/llm repos, Hacker News, Hugging Face trending
-models, DEV), curates 12 finds with Workers AI
-(`@cf/meta/llama-3.3-70b-instruct-fp8-fast`, falling back to the 8B
-model), validates that every published URL came from the candidates,
+models, DEV), curates a dynamic number of finds (8-18, however many
+candidates earn a slot — no fixed quota) with Workers AI
+(`@cf/meta/llama-3.3-70b-instruct-fp8-fast`, falling back to Llama 4 Scout), then a reviewer model
+(Mistral Small, a different family) edits the draft and the curator
+revises once before validation has final say, validates that every published URL came from the candidates,
 and stores the drop in the `RABBIT_HOLE` KV namespace
 (`drop:latest`, dated archives, `status:last-run`). The page serves
 the KV drop; the seed drop in `src/seed.ts` is only a fallback so

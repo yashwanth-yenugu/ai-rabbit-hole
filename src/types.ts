@@ -51,6 +51,7 @@ export interface RefreshStatus {
   finds?: number;
   pick?: string;
   model?: string;
+  review?: string; // reviewer verdict summary, status only, never rendered
   error?: string;
 }
 
@@ -64,7 +65,7 @@ export interface CandidateSource {
 }
 
 export interface Curator {
-  curate(candidates: Candidate[], isoDate: string): Promise<{ finds: Find[]; model: string }>;
+  curate(candidates: Candidate[], isoDate: string): Promise<{ finds: Find[]; model: string; review?: string }>;
 }
 
 export interface DropStore {

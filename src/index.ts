@@ -100,13 +100,13 @@ app.post("/__preview/curate", async (c) => {
     Object.fromEntries([...new Set(items.map((i) => i.source))]
       .map((src) => [src, items.filter((i) => i.source === src).length]));
   try {
-    const { finds, model } = await workersAiCurator(c.env.AI).curate(candidates, isoDate);
+    const { finds, model, review } = await workersAiCurator(c.env.AI).curate(candidates, isoDate);
     const fillerHits = finds.flatMap((f) =>
       BANNED_FILLER.filter((b) =>
         `${f.hook} ${f.why} ${f.tryThis}`.toLowerCase().includes(b))
         .map((b) => ({ title: f.title, phrase: b })));
     return c.json({
-      preview: true, published: false, isoDate, model,
+      preview: true, published: false, isoDate, model, review,
       gathered: all.length, excludedUrls: exclude.size,
       selected: candidates.length, selectedBySource: counts(candidates),
       finds,
