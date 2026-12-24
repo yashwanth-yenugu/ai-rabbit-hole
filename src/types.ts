@@ -4,6 +4,10 @@
 export interface Env {
   RABBIT_HOLE: KVNamespace;
   AI: Ai;
+  // Local-only dry-run gate for POST /__preview/curate. Set ONLY in
+  // .dev.vars (gitignored) for `cf dev`; never in cloudflare.config.ts,
+  // so production always 404s the preview route.
+  PREVIEW_CURATE?: string;
 }
 
 export type Category = "Skill" | "Plugin" | "Dev tool" | "Model" | "Read" | "Fun";

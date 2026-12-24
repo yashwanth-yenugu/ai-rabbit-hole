@@ -71,12 +71,12 @@ async function enrich(candidates: Candidate[], readmeUrl: (c: Candidate) => stri
 const githubSource: CandidateSource = {
   name: "github",
   async gather(now) {
-    const since = new Date(now.getTime() - 7 * 864e5).toISOString().slice(0, 10);
+    const since = new Date(now.getTime() - 14 * 864e5).toISOString().slice(0, 10);
     const out: Candidate[] = [];
-    for (const topic of ["ai-agents", "mcp", "llm"]) {
-      const q = encodeURIComponent(`topic:${topic} created:>=${since} stars:>30`);
+    for (const topic of ["ai-agents", "mcp", "llm", "claude-code", "ai-tools"]) {
+      const q = encodeURIComponent(`topic:${topic} created:>=${since} stars:>20`);
       const data = await getJson(
-        `https://api.github.com/search/repositories?q=${q}&sort=stars&order=desc&per_page=8`,
+        `https://api.github.com/search/repositories?q=${q}&sort=stars&order=desc&per_page=12`,
       );
       for (const r of asArray(asRecord(data).items)) out.push({
         title: str(r.full_name), url: str(r.html_url), source: "github.com",
@@ -84,7 +84,11 @@ const githubSource: CandidateSource = {
         description: str(r.description),
       });
     }
-    return enrich(out, (c) => `https://raw.githubusercontent.com/${c.title}/HEAD/README.md`, 14);
+    const seen = new Set<string>();
+    const deduped = out.filter((c) => !seen.has(c.url) && seen.add(c.url));
+    const spread = deduped.filter((_, i) => i % Math.ceil(deduped.length / 14 || 1) === 0).slice(0, 14);
+    await enrich(spread, (c) => `https://raw.githubusercontent.com/${c.title}/HEAD/README.md`, 14);
+    return deduped;
   },
 };
 

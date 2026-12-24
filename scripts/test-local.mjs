@@ -182,7 +182,7 @@ import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchT
 
 // --- Day 2: cross-day dedupe, clustering, diversity, Read ---
 import { selectCandidates, isNearDuplicate } from "../src/refresh.ts";
-import { compositionIssues } from "../src/curator.ts";
+import { compositionIssues, backfillFinds } from "../src/curator.ts";
 {
   const mk = (title, url, source) => ({ title, url, source, signal: "s", description: "d" });
   const gh = Array.from({length: 24}, (_, i) => mk(`owner${i}/repo${i}`, `https://github.com/owner${i}/repo${i}`, "github.com"));
@@ -212,7 +212,9 @@ import { compositionIssues } from "../src/curator.ts";
   await run();
   assertEq(!seenByCurator.some((c) => c.url.endsWith("/c0") || c.url.endsWith("/c1")), "refresh excludes recent drop URLs");
   // Validate caps + Read guard + new filler.
-  const cands = [...gh.slice(0, 10), ...hn.slice(0, 4), ...dev.slice(0, 2), ...hf.slice(0, 2)];
+  // Interleaved like production selectCandidates output.
+  const cands = [gh[0], hn[0], hf[0], dev[0], gh[1], hn[1], gh[2], dev[1], gh[3], hn[2],
+                 gh[4], hf[1], gh[5], hn[3], gh[6], gh[7], gh[8], gh[9]];
   const raw = { finds: cands.map((c, i) => ({ category: "Dev tool", title: c.title, url: c.url, source: c.source,
     hook: "Concrete hook.", why: i === 0 ? "It provides a convenient way to do things. Real reason here." : "Real reason.",
     tryThis: "Do the thing." })) };
@@ -222,6 +224,18 @@ import { compositionIssues } from "../src/curator.ts";
   assertEq(finds.filter((f) => f.category === "Read").length >= 2, "HN/DEV articles become Read");
   assertEq(!JSON.stringify(finds).includes("convenient way"), "new filler stripped");
   assertEq(compositionIssues(finds, cands).length === 0, "composition minimums satisfied");
+  // Balance caps the other way + GitHub repo is never a Read.
+  const raw2 = { finds: cands.map((c) => ({ category: c.source === "huggingface.co" ? "Model" : "Read",
+    title: c.title, url: c.url, source: c.source, hook: "Concrete hook.",
+    why: "Real reason. It is worth exploring.", tryThis: "Do the thing." })) };
+  const finds2 = validate(raw2, cands);
+  assertEq(finds2.filter((f) => f.category === "Read").length <= 4, "Read cap 4 enforced");
+  assertEq(finds2.filter((f) => f.category === "Model").length <= 3, "Model cap 3 enforced");
+  assertEq(!finds2.some((f) => f.source === "github.com" && f.category === "Read"), "github repo never Read");
+  assertEq(!JSON.stringify(finds2).includes("worth exploring"), "preview filler stripped");
+  const topped = backfillFinds(finds.slice(0, 9), cands);
+  assertEq(topped.length === 12, "backfill tops up to exactly 12");
+  assertEq(new Set(topped.map((f) => f.url)).size === 12, "backfill adds no duplicates");
   const prompt = buildPrompt(cands, "2026-12-25");
   assertEq(prompt.includes("at most 6 finds from github.com") && prompt.includes("Read: news"), "prompt carries quotas and Read definition");
 }
@@ -246,14 +260,20 @@ const env = {
       }
       const candidates = JSON.parse(prompt.slice(prompt.indexOf("Candidates:\n") + 12));
       console.log("candidates in prompt:", candidates.length);
-      const finds = candidates.slice(0, 12).map((c, i) => ({
-        category: c.source === "huggingface.co" ? "Model"
+      // Echo a quota-respecting set, as a competent curator would.
+      const finds = [];
+      const cap = { Read: 4, Model: 3, "Dev tool": 5 };
+      for (const c of candidates) {
+        if (finds.length === 12) break;
+        if (c.source === "github.com" && finds.filter((f) => f.source === "github.com").length >= 6) continue;
+        const category = c.source === "huggingface.co" ? "Model"
           : (c.source === "dev.to" || c.source === "news.ycombinator.com") ? "Read"
-          : ["Dev tool", "Skill", "Plugin", "Fun"][i % 4],
-        featured: i === 0, title: c.title,
-        hook: "Local test hook.", why: "Local test why.", tryThis: "Local test try.",
-        source: c.source, url: c.url,
-      }));
+          : ["Dev tool", "Skill", "Plugin", "Fun"][finds.length % 4];
+        if (cap[category] && finds.filter((f) => f.category === category).length >= cap[category]) continue;
+        finds.push({ category, featured: finds.length === 0, title: c.title,
+          hook: "Local test hook.", why: "Local test why.", tryThis: "Local test try.",
+          source: c.source, url: c.url });
+      }
       return { response: { finds } }; // object form, as Workers AI actually returns
     },
   },
@@ -285,6 +305,19 @@ const www = await worker.fetch(new Request("https://www.futurevest.online/api/fi
 assert(www.status === 301 && www.headers.get("location") === "https://futurevest.online/api/finds?x=1", "www -> apex 301");
 const missing = await worker.fetch(new Request("https://futurevest.online/nope"), env);
 assert(missing.status === 404, "unknown path 404");
+// Preview dry run is local-only: 404 without the .dev.vars flag
+// (production shape), and with the flag it curates without publishing.
+const previewBody = JSON.stringify({ candidates: fakeCandidates(15), excludeUrls: [], isoDate: "2026-12-25" });
+const previewOff = await worker.fetch(new Request("https://futurevest.online/__preview/curate", { method: "POST", body: previewBody }), env);
+assert(previewOff.status === 404, "preview route 404s without PREVIEW_CURATE flag");
+const kvBefore = kv.get("drop:latest");
+const previewOn = await worker.fetch(
+  new Request("http://localhost/__preview/curate", { method: "POST", body: previewBody }),
+  { ...env, PREVIEW_CURATE: "1" });
+const previewJson = await previewOn.json();
+assert(previewOn.status === 200 && previewJson.published === false && previewJson.finds.length === 12,
+  "preview curates 12 finds and publishes nothing");
+assert(kv.get("drop:latest") === kvBefore, "preview leaves stored drop untouched");
 // Public-page contract: trial shown WITH demo, filter present,
 // identity in the hero (name in <h1> exactly once in visible markup).
 assert(html.includes("Trial of the week"), "trial section present");

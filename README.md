@@ -110,6 +110,15 @@ at `/cdn-cgi/local/explorer` can also trigger Cron handlers and
 inspect local KV.) Note the local run writes to local KV only, but
 the AI binding is remote, so curation uses real Workers AI.
 
+To dry-run curation against real Workers AI without publishing
+(e.g. to prove a rule change today instead of waiting for tomorrow's
+cron), put `PREVIEW_CURATE=1` in `.dev.vars` (gitignored, local
+only — never add it to `cloudflare.config.ts`), start `cf dev`, and
+`POST /__preview/curate` with `{candidates, excludeUrls, isoDate}`
+JSON. It runs the production selection + curator and returns the
+would-be finds with composition stats; it writes nothing to KV.
+Without the flag the route 404s, as it does in production.
+
 Before committing:
 
 ```bash

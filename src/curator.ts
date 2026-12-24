@@ -41,13 +41,27 @@ export const BANNED_FILLER = [
   "flexible and secure",
   "making it a",
   "allows developers to",
+  "worth exploring",
+  "interesting example of",
+  "interesting application of",
+  "raises important questions",
+  "highlighting the need",
+  "highlighting the potential",
+  "potential for ai to",
+  "potential applications",
+  "is notable for",
+  "highlights the potential",
+  "highlights the importance",
+  "designed to provide",
+  "provides valuable resources",
+  "efficient solution",
 ];
 
 function buildPrompt(candidates: Candidate[], isoDate: string): string {
   return [
     `You curate "The AI Rabbit Hole", a personal engineering lab page: a daily drop of new, innovative and fun things in AI that one full-stack developer is experimenting with in public. Today is ${displayDate(isoDate)}.`,
     "From the candidates below, pick the 12 most interesting and varied. This is not a tools list: mix things to try with interesting news and articles to read. Skip listicles, marketing, duplicates and anything whose appeal you cannot explain from the candidate data alone.",
-    "Composition quotas (hard rules): at most 6 finds from github.com; at most 5 categorised Dev tool; at least 2 categorised Read when article candidates exist; at least 2 from news.ycombinator.com, at least 1 from dev.to and at least 1 from huggingface.co when candidates from those sources are present.",
+    "Composition quotas (hard rules): at most 6 finds from github.com; at most 5 categorised Dev tool; at most 4 categorised Read; at most 3 categorised Model; at least 2 categorised Read when article candidates exist; at least 2 from news.ycombinator.com, at least 1 from dev.to and at least 1 from huggingface.co when candidates from those sources are present.",
     "",
     "Category definitions — apply them strictly:",
     "- Skill: a reusable agent skill, prompt pack, or instruction set an AI agent loads (e.g. a SKILL.md collection).",
@@ -114,6 +128,8 @@ function guardCategory(category: Category, cand: Candidate): Category {
   // is itself a GitHub repo (a tool release discussed on HN).
   if (cand.source === "huggingface.co") return "Model"; // source lists models only
   if (cand.source === "dev.to") return "Read";
+  // A GitHub repo is a thing to try, never a Read.
+  if (cand.source === "github.com" && category === "Read") return "Dev tool";
   if (cand.source === "news.ycombinator.com" && !/github\.com/.test(cand.url)) return "Read";
   if (category !== "Model") return category;
   const text = `${cand.title} ${cand.description} ${cand.readmeIntro || ""} ${cand.signal}`;
@@ -132,9 +148,13 @@ function validate(parsed: unknown, candidates: Candidate[]): Find[] {
     if (!CATEGORIES.includes(f.category as Category)) continue;
     // categoryReason is internal reasoning: read for nothing, store
     // nothing — it is deliberately not copied into the Find shape.
-    const hook = cleanFiller(String(f.hook || ""));
-    const why = cleanFiller(String(f.why || ""));
-    const tryThis = cleanFiller(String(f.tryThis || ""));
+    // Filler-stripped copy falls back to grounded candidate text
+    // rather than dropping the find or publishing broken grammar.
+    const hook = cleanFiller(String(f.hook || "")) || cand.description || cand.title;
+    const why = cleanFiller(String(f.why || "")) ||
+      cleanFiller(cand.description) || cand.signal;
+    const tryThis = cleanFiller(String(f.tryThis || "")) ||
+      (cand.install ? `Run \`${cand.install}\`.` : "Open the link and read the first section.");
     if (!hook || !why || !tryThis) continue;
     const category = guardCategory(f.category as Category, cand);
     // Composition caps enforced in code, not just the prompt.
@@ -143,6 +163,13 @@ function validate(parsed: unknown, candidates: Candidate[]): Find[] {
         candidates.some((c) => c.source !== "github.com")) continue;
     if (category === "Dev tool" &&
         finds.filter((x) => x.category === "Dev tool").length >= 5) continue;
+    // Balance caps the other way too: the 24 Dec preview swung to
+    // 7 Read / 4 Model / 1 Dev tool, which is a reading list, not a lab.
+    if (category === "Read" &&
+        finds.filter((x) => x.category === "Read").length >= 4 &&
+        candidates.some((c) => c.source === "github.com")) continue;
+    if (category === "Model" &&
+        finds.filter((x) => x.category === "Model").length >= 3) continue;
     if (finds.some((x) => x.url === cand.url)) continue;
     finds.push({
       category,
@@ -180,7 +207,60 @@ export function compositionIssues(finds: Find[], candidates: Candidate[]): strin
   if (have("github.com") > 6) issues.push("at most 6 finds from github.com");
   if (finds.filter((f) => f.category === "Dev tool").length > 5)
     issues.push("at most 5 finds categorised Dev tool");
+  if (finds.filter((f) => f.category === "Read").length > 4)
+    issues.push("at most 4 finds categorised Read");
+  if (finds.filter((f) => f.category === "Model").length > 3)
+    issues.push("at most 3 finds categorised Model");
   return issues;
+}
+
+// Deterministic backfill: the model stochastically returns 9-11
+// usable finds after caps (24 Dec previews). Top up to exactly 12
+// from unchosen candidates with grounded copy (description/signal/
+// install), respecting every cap and preferring missing sources.
+export function backfillFinds(finds: Find[], candidates: Candidate[]): Find[] {
+  if (finds.length >= 12) return finds;
+  const out = [...finds];
+  const chosen = new Set(out.map((f) => f.url));
+  const guess = (c: Candidate): Category => {
+    if (c.source === "huggingface.co") return "Model";
+    if (c.source === "dev.to" || c.source === "news.ycombinator.com") return "Read";
+    const t = `${c.title} ${c.description}`.toLowerCase();
+    if (/skill/.test(t)) return "Skill";
+    if (/extension|plugin|mcp server/.test(t)) return "Plugin";
+    return "Dev tool";
+  };
+  const capOk = (c: Candidate, cat: Category) =>
+    !(c.source === "github.com" && out.filter((f) => f.source === "github.com").length >= 6) &&
+    !(cat === "Dev tool" && out.filter((f) => f.category === "Dev tool").length >= 5) &&
+    !(cat === "Read" && out.filter((f) => f.category === "Read").length >= 4) &&
+    !(cat === "Model" && out.filter((f) => f.category === "Model").length >= 3);
+  // Prefer sources/categories the set is missing, then candidate order.
+  const rank = (c: Candidate) => {
+    const missingSource = out.some((f) => f.source === c.source) ? 1 : 0;
+    return missingSource;
+  };
+  const pool = candidates.filter((c) => !chosen.has(c.url))
+    .sort((a, b) => rank(a) - rank(b));
+  for (const relax of [false, true]) for (const c of pool) {
+    if (out.length >= 12) break;
+    if (out.some((f) => f.url === c.url)) continue;
+    const category = guess(c);
+    // Second pass relaxes category caps (never the GitHub source cap)
+    // so a cap-saturated set still reaches exactly 12.
+    if (!relax && !capOk(c, category)) continue;
+    if (relax && c.source === "github.com" &&
+        out.filter((f) => f.source === "github.com").length >= 6 &&
+        pool.some((x) => x.source !== "github.com" && !out.some((f) => f.url === x.url))) continue;
+    out.push({
+      category, featured: false, title: c.title,
+      hook: (cleanFiller(c.description) || c.title).slice(0, 240),
+      why: (cleanFiller(c.readmeIntro || "") || c.signal).slice(0, 420),
+      tryThis: (c.install ? `Run \`${c.install}\`.` : "Open the link and read the first section.").slice(0, 240),
+      source: c.source, url: c.url,
+    });
+  }
+  return out;
 }
 
 export function workersAiCurator(ai: Env["AI"]): Curator {
@@ -200,18 +280,38 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
           // Empty/invalid output falls through to the next model;
           // the repair pass is only for usable-but-unbalanced sets.
           let finds: Find[] | null = await call(prompt);
-          let issues = compositionIssues(finds, candidates);
-          if (issues.length) {
-            // One repair pass naming exactly what composition is missing.
+          // Repair passes: validation caps can shrink a set below 12
+          // (24 Dec preview returned 9), and minimums can be missed.
+          // Name exactly what is wrong; keep whichever attempt scores
+          // best (fewest issues, then most finds).
+          // Exactly 12 first, then fewest composition issues.
+          const score = (f: Find[]) =>
+            Math.abs(12 - f.length) * 100 + compositionIssues(f, candidates).length;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const issues = compositionIssues(finds, candidates);
+            if (!issues.length && finds.length >= 12) break;
+            const problems = [
+              ...(finds.length < 12
+                ? [`only ${finds.length} valid finds survived validation; exactly 12 are required`]
+                : []),
+              ...issues,
+            ];
             const repair = prompt + "\n\nYour previous selection broke these rules: " +
-              issues.join("; ") + ". Return a corrected set of exactly 12 finds obeying every quota.";
+              problems.join("; ") +
+              ". Already chosen (keep the good ones, replace the rest): " +
+              finds.map((f) => `${f.title} [${f.category}, ${f.source}]`).join(", ") +
+              ". Return a corrected set of exactly 12 distinct finds obeying every quota: " +
+              "at most 6 github.com, at most 5 Dev tool, at most 4 Read, at most 3 Model, " +
+              "at least 2 news.ycombinator.com, at least 1 dev.to, at least 1 huggingface.co, at least 2 Read.";
             try {
               const repaired = await call(repair);
-              if (!finds || compositionIssues(repaired, candidates).length < issues.length) finds = repaired;
-            } catch { /* keep first attempt if it was usable */ }
+              if (score(repaired) < score(finds)) finds = repaired;
+              else break;
+            } catch { break; /* keep best usable attempt */ }
           }
-          if (finds) return { finds, model };
-          throw new Error(issues.join("; "));
+          if (finds && finds.length >= 8)
+            return { finds: backfillFinds(finds, candidates), model };
+          throw new Error("no usable curation");
         } catch (err) {
           failures.push(model + ": " + String((err as Error)?.message || err).slice(0, 200));
         }
