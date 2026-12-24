@@ -37,7 +37,7 @@ export function extractReadme(md: string): { readmeIntro?: string; install?: str
         t.startsWith("<") || t.startsWith("|") || t.startsWith(">") ||
         /^[-=*_]{3,}$/.test(t)) continue;
     intro.push(t.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, ""));
-    if (intro.join(" ").length > 360) break;
+    if (intro.join(" ").length > 220) break;
   }
   let install: string | undefined;
   const blocks = md.match(/```[^\n]*\n([\s\S]*?)```/g) || [];
@@ -51,7 +51,7 @@ export function extractReadme(md: string): { readmeIntro?: string; install?: str
     if (line) install = line.replace(/^\$\s*/, "").slice(0, 220);
   }
   return {
-    ...(intro.length ? { readmeIntro: intro.join(" ").slice(0, 400) } : {}),
+    ...(intro.length ? { readmeIntro: intro.join(" ").slice(0, 240) } : {}),
     ...(install ? { install } : {}),
   };
 }

@@ -37,9 +37,11 @@ handler gathers candidates from public sources (GitHub search for
 new ai-agents/mcp/llm repos, Hacker News, Hugging Face trending
 models, DEV), curates a dynamic number of finds (8-18, however many
 candidates earn a slot — no fixed quota) with Workers AI
-(`@cf/meta/llama-3.3-70b-instruct-fp8-fast`, falling back to Llama 4 Scout), then a reviewer model
+(Llama 4 Scout primary; the 70B runs only as fallback when Scout
+returns invalid output — see the neuron budget below), then a reviewer model
 (Mistral Small, a different family) edits the draft and the curator
-revises once before validation has final say, validates that every published URL came from the candidates,
+revises once — only when the reviewer actually flags issues —
+before validation has final say, validates that every published URL came from the candidates,
 and stores the drop in the `RABBIT_HOLE` KV namespace
 (`drop:latest`, dated archives, `status:last-run`). The page serves
 the KV drop; the seed drop in `src/seed.ts` is only a fallback so
@@ -76,6 +78,65 @@ verdict); later verdicts are labelled as the AI pipeline's.
 Routes: `/` (page), `/api/finds` (JSON), `/health` (JSON),
 www -> apex 301.
 
+## Workers AI neuron budget (free allocation, no paid plan)
+
+The site runs on the free Workers AI allocation: **10,000 neurons
+per day, resetting 00:00 UTC**. Yashwanth chose to fit the free
+allocation rather than enable a paid plan (24 Dec 2026, after
+repeated preview runs exhausted that day's allocation — one daily
+pipeline run never did). Rates below are neurons per million tokens
+(Cloudflare pricing, verified 2026-12-24); estimates use
+chars/4 ≈ tokens. `src/budget.ts` holds the rates and caps.
+
+| Model | Role | Input | Output |
+|---|---|---:|---:|
+| Llama 4 Scout 17B | curator + trial primary | 24,545 | 77,273 |
+| Llama 3.3 70B fp8-fast | fallback on invalid output only | 26,668 | 204,805 |
+| Mistral Small 3.1 24B | reviewer (different family) | 31,876 | 50,488 |
+
+Scout's output is 2.6x cheaper than the 70B, which is why it is
+primary. Per-call estimates (curator prompt capped at 14,000 chars
+≈ 3,500 tokens, output capped at 4,500 tokens; reviewer prompt
+~6,900 chars, output capped at 1,200):
+
+| Call | Typical | At caps |
+|---|---:|---:|
+| Curator (Scout) | ~318 | ~434 |
+| Reviewer (Mistral Small) | ~85 | ~116 |
+| Revision (Scout, only if reviewer flags issues) | ~348 | ~464 |
+| Repair (Scout, at most one, composition only) | ~327 | ~443 |
+| 70B fallback curator (invalid Scout output only) | ~708 | ~1,015 |
+| Weekly trial (Scout; 70B fallback ~401) | ~202 | ~202 |
+
+Daily totals vs the 10,000 allocation:
+
+- **Typical clean day** (curator + reviewer, revision skipped):
+  **~403 neurons (4%)**.
+- **Typical revision day**: **~751 (8%)**.
+- **Worst Scout path** (every cap maxed, repair + revision):
+  **~1,457 (15%)**.
+- **Pathological worst case** (Scout invalid, full 70B path with
+  repair + revision, plus weekly trial with its own fallback):
+  **~4,241 (42%)** — still comfortable, and cron retries after a
+  successful publish are idempotent no-ops.
+
+Guards that keep it there: prompt-size budget enforced in
+`buildPrompt` (slim candidate fields, no card metadata in the
+prompt), output-token caps per role, at most one repair pass,
+revision skipped on a clean reviewer verdict, and a **4006 guard**:
+any allocation error aborts the run immediately (no fallback
+spend), records `status:last-run` as `allocation-exhausted` with
+the UTC date, and same-day cron retries / trial triggers check
+that status and skip without AI calls. The next UTC day proceeds
+normally; the previous drop stays live meanwhile. `/health`
+reports the last run including its estimated neuron spend.
+
+**Preview discipline:** preview runs call real Workers AI and
+consume the *same* production allocation. Default local testing is
+`npm test` (mocked AI). The preview route (below) returns a neuron
+estimate with **no AI call** unless the body explicitly sets
+`confirmRealAi: true` — and never run real previews in a loop.
+
 ## Layout
 
 ```
@@ -84,6 +145,7 @@ src/refresh.ts   refresh module: gathering policy, idempotency, status;
                  createRefresher(deps) is the test surface
 src/sources.ts   candidate source adapters (GitHub, HN, HF, DEV)
 src/curator.ts   Workers AI curator adapter (prompt, fallback, validation)
+src/budget.ts    neuron rates/caps, allocation-exhausted (4006) guard
 src/store.ts     KV drop-store adapter (owns key naming) + seed fallback
 src/dates.ts     IST date helpers
 src/render.ts    server-rendered public page (hero, filterable
@@ -126,9 +188,15 @@ To dry-run curation against real Workers AI without publishing
 cron), put `PREVIEW_CURATE=1` in `.dev.vars` (gitignored, local
 only — never add it to `cloudflare.config.ts`), start `cf dev`, and
 `POST /__preview/curate` with `{candidates, excludeUrls, isoDate}`
-JSON. It runs the production selection + curator and returns the
-would-be finds with composition stats; it writes nothing to KV.
-Without the flag the route 404s, as it does in production.
+JSON. **By default this makes no AI call**: it returns the neuron
+estimate for the run (typical + worst case vs the 10,000/day free
+allocation) with a warning that previews consume production
+allocation. Only with explicit `confirmRealAi: true` in the body
+does it run the production selection + curator and return the
+would-be finds with composition stats and per-call neuron
+estimates; it writes nothing to KV either way. Without the flag the
+route 404s, as it does in production. Prefer `npm test` (mocked
+AI) for routine checks.
 
 Before committing:
 

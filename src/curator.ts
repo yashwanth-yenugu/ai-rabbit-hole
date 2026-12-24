@@ -1,20 +1,26 @@
 // Curator adapter: Workers AI behind the Curator interface.
 // Prompt, model fallback, response parsing and validation against the
 // candidate set all live here, so refresh.ts only sees finds or an error.
-// Two models for resilience: if the first returns empty or invalid
-// output, the second gets the same prompt.
+//
+// Neuron budget (24 Dec 2026, free 10,000/day, no paid plan): Scout
+// is the primary curator — its output neurons are 2.6x cheaper than
+// the 70B and quality is adequate for selection/copy. The 70B runs
+// ONLY as fallback when Scout returns empty/invalid output. A 4006
+// allocation error aborts immediately (no fallback, no repair, no
+// reviewer) so same-day retries cannot triple-spend. See budget.ts.
 import type { Candidate, Category, Curator, Env, Find, FindMeta } from "./types";
 import { displayDate } from "./dates";
+import {
+  AllocationExhaustedError, CURATOR_MAX_TOKENS, LLAMA70_MODEL,
+  PROMPT_BUDGET_CHARS, REVIEWER_MAX_TOKENS, REVIEWER_MODEL, SCOUT_MODEL,
+  estimateNeurons, isAllocationError, type AiCallEstimate,
+} from "./budget";
 
-const AI_MODELS = [
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-  // Was llama-3.1-8b until its 2026-11-20 deprecation (found by the
-  // reviewer preview returning 410); Scout is the live fallback.
-  "@cf/meta/llama-4-scout-17b-16e-instruct",
-];
+export const CURATOR_MODELS = [SCOUT_MODEL, LLAMA70_MODEL];
+const AI_MODELS = CURATOR_MODELS;
 // Reviewer: different family from the curator (Mistral vs Llama) so
 // it is not grading its own homework, mid-size for speed/cost.
-const REVIEWER_MODEL = "@cf/mistralai/mistral-small-3.1-24b-instruct";
+// (REVIEWER_MODEL lives in budget.ts with its neuron rate.)
 const CATEGORIES: Category[] = ["Skill", "Plugin", "Dev tool", "Model", "Read", "Fun"];
 
 // Dynamic drop size (Yashwanth, 24 Dec 2026: "Why cap to 12? Keep it
@@ -78,8 +84,34 @@ export const BANNED_FILLER = [
   "efficient solution",
 ];
 
+// Prompt-size budget: candidates are serialised slim (no card
+// metadata — that is copied deterministically in validate(), the
+// model never needs it) with field caps, stepping down trim levels
+// and finally dropping tail candidates (selection is interleaved
+// across sources, so the mix survives) until the whole prompt fits
+// PROMPT_BUDGET_CHARS. Guaranteed by construction, asserted in tests
+// with worst-case field lengths.
+const SLIM_LEVELS = [
+  { signal: 60, description: 100, readmeIntro: 180, install: 120 },
+  { signal: 40, description: 70, readmeIntro: 100, install: 80 },
+  { signal: 30, description: 50, readmeIntro: 60, install: 60 },
+];
+function slimCandidates(candidates: Candidate[], level: number): unknown[] {
+  const caps = SLIM_LEVELS[level];
+  return candidates.map((c) => ({
+    title: c.title.slice(0, 90),
+    url: c.url.slice(0, 160),
+    source: c.source,
+    signal: c.signal.slice(0, caps.signal),
+    description: c.description.slice(0, caps.description),
+    ...(c.readmeIntro ? { readmeIntro: c.readmeIntro.slice(0, caps.readmeIntro) } : {}),
+    ...(c.install ? { install: c.install.slice(0, caps.install) } : {}),
+  }));
+}
+
 function buildPrompt(candidates: Candidate[], isoDate: string): string {
-  return [
+  const render = (shown: Candidate[], level: number): string => [
+
     `You curate "The AI Rabbit Hole", a personal engineering lab page: a daily drop of new, innovative and fun things in AI that one full-stack developer is experimenting with in public. Today is ${displayDate(isoDate)}.`,
     "From the candidates below, select every candidate that genuinely earns a slot — the count is dynamic, not a quota. A strong day might carry 15-18 finds, a thin day 8-10. Include a candidate only when you can write a concrete hook, why and tryThis for it from the candidate data alone; do not pad the list to reach a number, and do not truncate strong candidates to hit one either. This is not a tools list: mix things to try with interesting news and articles to read. Skip listicles, marketing and duplicates.",
     `Composition quotas (hard rules, as shares of however many finds you select, ${MIN_FINDS}-${MAX_FINDS} total): at most half from github.com; at most 40% categorised Dev tool; between 15% and 35% categorised Read (at least 2 when article candidates exist); at most 25% categorised Model; at least 2 from news.ycombinator.com, at least 1 from dev.to and at least 1 from huggingface.co when candidates from those sources are present.`,
@@ -114,8 +146,21 @@ function buildPrompt(candidates: Candidate[], isoDate: string): string {
     `Between ${MIN_FINDS} and ${MAX_FINDS} finds — however many earn their slot. Order strongest first: the first is the pick of the drop with featured true; the rest featured false.`,
     "",
     "Candidates:",
-    JSON.stringify(candidates),
+    JSON.stringify(slimCandidates(shown, level)),
   ].join("\n");
+  for (let level = 0; level < SLIM_LEVELS.length; level++) {
+    const prompt = render(candidates, level);
+    if (prompt.length <= PROMPT_BUDGET_CHARS) return prompt;
+  }
+  // Last resort: tightest trim, drop tail candidates (never below
+  // 18 shown — still enough for a full dynamic drop).
+  let shown = candidates;
+  let prompt = render(shown, SLIM_LEVELS.length - 1);
+  while (prompt.length > PROMPT_BUDGET_CHARS && shown.length > 18) {
+    shown = shown.slice(0, -1);
+    prompt = render(shown, SLIM_LEVELS.length - 1);
+  }
+  return prompt;
 }
 
 export { buildPrompt };
@@ -360,11 +405,17 @@ export function buildReviewPrompt(finds: Find[], candidates: Candidate[]): strin
     'Return ONLY valid JSON: {"verdict":"one sentence overall","issues":[{"title":"exact find title","issue":"what is wrong and the fix"}],"dropIssues":["drop-level problem"]}. Empty arrays if clean.',
     "",
     "Draft finds:",
-    JSON.stringify(finds),
+    // Slim: no meta/install/url — the editor judges copy, category
+    // and composition, and every prompt char costs neurons.
+    JSON.stringify(finds.map((f) => ({
+      category: f.category, title: f.title, hook: f.hook, why: f.why,
+      tryThis: f.tryThis, source: f.source,
+    }))),
     "",
     "Candidates not chosen (possible swaps):",
     JSON.stringify(candidates.filter((c) => !finds.some((f) => f.url === c.url))
-      .map((c) => ({ title: c.title, source: c.source, description: c.description }))),
+      .slice(0, 12)
+      .map((c) => ({ title: c.title, source: c.source, description: c.description.slice(0, 80) }))),
   ].join("\n");
 }
 
@@ -388,30 +439,54 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
     async curate(candidates, isoDate) {
       const prompt = buildPrompt(candidates, isoDate);
       const failures: string[] = [];
+      const calls: AiCallEstimate[] = [];
+      // Single AI-call seam: records the neuron estimate and turns a
+      // 4006 allocation error into an immediate abort that no
+      // fallback/repair/reviewer catch may swallow.
+      const runAi = async (
+        role: string, model: string, content: string, maxTokens: number,
+      ): Promise<unknown> => {
+        let out: unknown;
+        try {
+          out = await ai.run(model as "@cf/meta/llama-4-scout-17b-16e-instruct", {
+            messages: [{ role: "user", content }],
+            max_tokens: maxTokens,
+          });
+        } catch (err) {
+          if (isAllocationError(err)) {
+            throw new AllocationExhaustedError(
+              String((err as Error)?.message || err).slice(0, 300));
+          }
+          throw err;
+        }
+        const resp = typeof out === "string" ? out : (out as { response?: unknown })?.response;
+        const outputChars = typeof resp === "string" ? resp.length
+          : JSON.stringify(resp ?? "").length;
+        calls.push({
+          ...estimateNeurons(model, content.length, Math.ceil(outputChars / 4)),
+          role,
+        });
+        return out;
+      };
       for (const model of AI_MODELS) {
         const call = async (content: string): Promise<Find[]> => {
-          const out: unknown = await ai.run(model as "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-            messages: [{ role: "user", content }],
-            max_tokens: 6000, // headroom for an 18-find day
-          });
+          const out = await runAi("curator", model, content, CURATOR_MAX_TOKENS);
           return validate(parseResponse(out), candidates);
         };
         try {
-          // Empty/invalid output falls through to the next model;
-          // the repair pass is only for usable-but-unbalanced sets.
+          // Empty/invalid output falls through to the next model
+          // (70B only on invalid Scout output); the repair pass is
+          // only for usable-but-unbalanced sets.
           let finds: Find[] | null = await call(prompt);
-          // Repair passes only for composition problems (missed
-          // minimums, violated shares) — never to chase a count.
-          // Keep whichever attempt has fewest issues; ties keep the
-          // larger quality-sized set.
+          // At most ONE repair pass (neuron budget), only for
+          // composition problems — never to chase a count. Keep
+          // whichever attempt has fewer issues; ties keep larger.
           const score = (f: Find[]) =>
             compositionIssues(f, candidates).length * 100 - f.length;
-          for (let attempt = 0; attempt < 2; attempt++) {
-            const issues = compositionIssues(finds, candidates);
-            if (!issues.length) break;
-            const problems = issues;
+          const issues = compositionIssues(finds, candidates);
+          if (issues.length) {
             const repair = prompt + "\n\nYour previous selection broke these rules: " +
-              problems.join("; ") +
+              issues.join("; ") +
               ". Already chosen (keep the good ones, replace the rest): " +
               finds.map((f) => `${f.title} [${f.category}, ${f.source}]`).join(", ") +
               `. Return a corrected set of ${MIN_FINDS}-${MAX_FINDS} distinct finds — however many earn their slot, no padding — obeying every quota: ` +
@@ -420,28 +495,32 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
             try {
               const repaired = await call(repair);
               if (score(repaired) < score(finds)) finds = repaired;
-              else break;
-            } catch { break; /* keep best usable attempt */ }
+            } catch (err) {
+              if (isAllocationError(err)) throw err;
+              /* keep best usable attempt */
+            }
           }
           if (finds && finds.length >= MIN_FINDS) {
-            // One review-revision loop; graceful degradation to the
-            // curator draft on any reviewer/revision failure.
+            // One review loop; revision ONLY when the reviewer
+            // actually flags issues — a clean verdict costs no
+            // revision call. Graceful degradation to the curator
+            // draft on any reviewer/revision failure (except 4006).
             let review = "reviewer skipped";
             try {
-              const reviewerModel = model === REVIEWER_MODEL ? AI_MODELS[0] : REVIEWER_MODEL;
-              const reviewOut: unknown = await ai.run(
-                reviewerModel as "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-                  messages: [{ role: "user", content: buildReviewPrompt(finds, candidates) }],
-                  max_tokens: 2000,
-                });
+              const reviewOut = await runAi(
+                "reviewer", REVIEWER_MODEL,
+                buildReviewPrompt(finds, candidates), REVIEWER_MAX_TOKENS);
               const feedback = parseReview(reviewOut);
               const issueCount = feedback.issues.length + feedback.dropIssues.length;
               if (!issueCount) {
-                review = `reviewer ${reviewerModel}: clean — ${feedback.verdict}`;
+                review = `reviewer ${REVIEWER_MODEL}: clean — ${feedback.verdict}`;
               } else {
                 const revise = prompt +
                   "\n\nYour draft was reviewed by an editor. Draft: " +
-                  JSON.stringify(finds) +
+                  JSON.stringify(finds.map((f) => ({
+                    category: f.category, title: f.title, hook: f.hook,
+                    why: f.why, tryThis: f.tryThis, source: f.source, url: f.url,
+                  }))) +
                   "\nEditor verdict: " + feedback.verdict +
                   "\nPer-find issues: " + feedback.issues.map((i) => `${i.title}: ${i.issue}`).join("; ") +
                   "\nDrop-level issues: " + feedback.dropIssues.join("; ") +
@@ -449,20 +528,29 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
                 const revised = await call(revise);
                 if (compositionIssues(revised, candidates).length <=
                     compositionIssues(finds, candidates).length) {
-                  review = `reviewer ${reviewerModel}: ${feedback.verdict} (${issueCount} issues, revised ${finds.length}->${revised.length} finds)`;
+                  review = `reviewer ${REVIEWER_MODEL}: ${feedback.verdict} (${issueCount} issues, revised ${finds.length}->${revised.length} finds)`;
                   finds = revised;
                 } else {
-                  review = `reviewer ${reviewerModel}: ${feedback.verdict} (${issueCount} issues, revision rejected by validation, draft kept)`;
+                  review = `reviewer ${REVIEWER_MODEL}: ${feedback.verdict} (${issueCount} issues, revision rejected by validation, draft kept)`;
                 }
               }
             } catch (err) {
+              if (isAllocationError(err)) throw err;
               review = "reviewer failed, draft published: " +
                 String((err as Error)?.message || err).slice(0, 120);
             }
-            return { finds: backfillFinds(finds, candidates), model, review: review.slice(0, 300) };
+            return {
+              finds: backfillFinds(finds, candidates), model,
+              review: review.slice(0, 300),
+              usage: {
+                calls,
+                totalEstNeurons: calls.reduce((s, c) => s + c.estNeurons, 0),
+              },
+            };
           }
           throw new Error("no usable curation");
         } catch (err) {
+          if (isAllocationError(err)) throw err;
           failures.push(model + ": " + String((err as Error)?.message || err).slice(0, 200));
         }
       }

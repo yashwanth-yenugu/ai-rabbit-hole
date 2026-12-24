@@ -86,7 +86,7 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
     },
   };
   const { finds, model } = await workersAiCurator(ai).curate(candidates, "2026-12-24");
-  assertEq(calls === 2 && model.includes("scout"), "AI fallback to second model");
+  assertEq(calls === 2 && model.includes("llama-3.3-70b"), "70B fallback only after invalid Scout output");
   assertEq(finds.length >= 8 && finds.length <= 18 && finds[0].featured, "validation filters invented finds");
 }
 // --- Weekly trial pipeline: generation, validation, staleness ---
@@ -348,6 +348,138 @@ import { page, installCommand } from "../src/render.ts";
     "stored install wins over prose");
 }
 
+// --- Neuron budget: model order, caps, prompt budget, 4006 guard ---
+import { CURATOR_MODELS } from "../src/curator.ts";
+import { TRIAL_MODELS, maybeRefreshTrial } from "../src/trial.ts";
+import {
+  PROMPT_BUDGET_CHARS, CURATOR_MAX_TOKENS, REVIEWER_MAX_TOKENS,
+  estimateNeurons, projectedRunEstimate, isAllocationError,
+} from "../src/budget.ts";
+{
+  // Scout primary everywhere; 70B only as fallback.
+  assertEq(CURATOR_MODELS[0].includes("scout") && CURATOR_MODELS[1].includes("llama-3.3-70b"),
+    "curator order: scout primary, 70B fallback");
+  assertEq(TRIAL_MODELS[0].includes("scout") && TRIAL_MODELS[1].includes("llama-3.3-70b"),
+    "trial order: scout primary, 70B fallback");
+  // Neuron estimate sanity: scout curator call far cheaper than 70B.
+  const scoutCall = estimateNeurons(CURATOR_MODELS[0], 14000, 3000);
+  const b70Call = estimateNeurons(CURATOR_MODELS[1], 14000, 3000);
+  assertEq(scoutCall.estNeurons < 400 && b70Call.estNeurons > scoutCall.estNeurons * 2,
+    "scout curator call ~318 neurons vs 70B ~708");
+  const projected = projectedRunEstimate(14000);
+  assertEq(projected.typicalNeurons < 600 && projected.worstCaseNeurons < 2000,
+    "projected run fits free allocation with headroom");
+  // Prompt budget holds even with worst-case field lengths on all
+  // 30 candidates (max readme/install/description/signal/meta).
+  const worst = Array.from({ length: 30 }, (_, i) => ({
+    title: "owner/repo-" + i + "-" + "t".repeat(60),
+    url: "https://github.com/owner/repo-" + i + "-" + "u".repeat(60),
+    source: ["github.com", "news.ycombinator.com", "dev.to", "huggingface.co"][i % 4],
+    signal: "s".repeat(90), description: "d".repeat(150),
+    readmeIntro: "r".repeat(400), install: "npm install " + "x".repeat(200),
+    meta: { stars: 123456, language: "TypeScript", license: "MIT" },
+  }));
+  const worstPrompt = buildPrompt(worst, "2026-12-25");
+  assertEq(worstPrompt.length <= PROMPT_BUDGET_CHARS,
+    `prompt budget: ${worstPrompt.length} <= ${PROMPT_BUDGET_CHARS} chars worst case`);
+  assertEq(!worstPrompt.includes('"stars"'), "card metadata kept out of curator prompt");
+  // Token caps + reviewer-skip-clean: clean verdict = exactly two
+  // AI calls (curator scout + reviewer), no revision call.
+  const candidates = fakeCandidates(15);
+  const seen = [];
+  const cleanAi = { run: async (model, input) => {
+    seen.push({ model, maxTokens: input.max_tokens, prompt: input.messages[0].content });
+    if (input.messages[0].content.includes("You are the editor reviewing"))
+      return { response: { verdict: "Clean.", issues: [], dropIssues: [] } };
+    return { response: { finds: candidates.slice(0, 10).map((c, i) => ({
+      category: ["Skill", "Plugin", "Fun", "Dev tool"][i % 4], title: c.title,
+      hook: "h", why: "w", tryThis: "t", source: c.source, url: c.url })) } };
+  } };
+  const cleanOut = await workersAiCurator(cleanAi).curate(candidates, "2026-12-25");
+  assertEq(seen.length === 2, "clean reviewer verdict skips revision call");
+  assertEq(seen[0].model.includes("scout") && seen[0].maxTokens === CURATOR_MAX_TOKENS,
+    "curator call: scout with 4500 token cap");
+  assertEq(seen[1].model.includes("mistral") && seen[1].maxTokens === REVIEWER_MAX_TOKENS,
+    "reviewer call: mistral-small with 1200 token cap");
+  assertEq(cleanOut.review.includes("clean") && cleanOut.usage.totalEstNeurons > 0,
+    "clean review recorded with neuron estimate");
+  // Repair limit: composition issues trigger at most ONE repair.
+  let curatorCalls = 0;
+  const repairAi = { run: async (model, input) => {
+    if (input.messages[0].content.includes("You are the editor reviewing"))
+      return { response: { verdict: "Clean.", issues: [], dropIssues: [] } };
+    curatorCalls++;
+    // All-github set keeps violating composition, even after repair.
+    const gh = candidates.map((c) => ({ ...c, source: "github.com" }));
+    return { response: { finds: gh.slice(0, 10).map((c) => ({
+      category: "Dev tool", title: c.title, hook: "h", why: "w",
+      tryThis: "t", source: "github.com", url: c.url })) } };
+  } };
+  const ghCandidates = candidates.map((c) => ({ ...c, source: "github.com" }));
+  // compositionIssues needs non-github candidates present to flag the
+  // github cap; mix sources but return all-github finds.
+  const mixed = [...ghCandidates.slice(0, 12),
+    ...fakeCandidates(3, "hn").map((c) => ({ ...c, source: "news.ycombinator.com" }))];
+  await workersAiCurator(repairAi).curate(mixed, "2026-12-25").catch(() => null);
+  assertEq(curatorCalls <= 2, "at most one repair pass per model attempt");
+  // 4006: curator aborts immediately — no 70B fallback attempt.
+  let allocCalls = 0;
+  const allocAi = { run: async () => {
+    allocCalls++;
+    throw new Error("4006: you have used up your daily free allocation of 10,000 neurons");
+  } };
+  let allocErr = null;
+  try { await workersAiCurator(allocAi).curate(candidates, "2026-12-24"); }
+  catch (err) { allocErr = err; }
+  assertEq(allocCalls === 1 && isAllocationError(allocErr),
+    "4006 aborts curation after one call, no fallback spend");
+  // 4006 at reviewer stage also aborts (not swallowed as draft).
+  const allocReviewAi = { run: async (model, input) => {
+    if (input.messages[0].content.includes("You are the editor reviewing"))
+      throw new Error("4006: daily free allocation exhausted");
+    return { response: { finds: candidates.slice(0, 10).map((c, i) => ({
+      category: ["Skill", "Plugin", "Fun", "Dev tool"][i % 4], title: c.title,
+      hook: "h", why: "w", tryThis: "t", source: c.source, url: c.url })) } };
+  } };
+  let reviewErr = null;
+  try { await workersAiCurator(allocReviewAi).curate(candidates, "2026-12-24"); }
+  catch (err) { reviewErr = err; }
+  assertEq(isAllocationError(reviewErr), "4006 in reviewer aborts, not swallowed");
+  // Refresh guard: allocation-exhausted status recorded, same-UTC-day
+  // retry skips sources+curator entirely, next UTC day proceeds.
+  const store = fakeStore();
+  let gatherCalls = 0, curateCalls = 0;
+  const allocCurator = { curate: async () => {
+    curateCalls++;
+    throw new Error("4006: you have used up your daily free allocation of 10,000 neurons");
+  } };
+  const sources = [{ name: "up", gather: async () => { gatherCalls++; return fakeCandidates(15); } }];
+  const runDay1 = createRefresher({ sources, curator: allocCurator, store, clock: fixedClock });
+  const st1 = await runDay1();
+  assertEq(st1.result === "allocation-exhausted" && st1.allocationDate === "2026-12-24",
+    "4006 records allocation-exhausted status with UTC date");
+  const st2 = await runDay1();
+  assertEq(st2.result === "allocation-exhausted" && gatherCalls === 1 && curateCalls === 1,
+    "same-day retry skips gathering and AI calls");
+  const runDay2 = createRefresher({ sources, curator: okCurator, store,
+    clock: () => new Date("2026-12-25T04:00:00Z") });
+  const st3 = await runDay2();
+  assertEq(st3.result === "published", "next UTC day proceeds normally");
+  // Trial guard: exhausted allocation blocks trial AI calls.
+  const kvMap2 = new Map([["status:last-run", JSON.stringify({
+    at: new Date().toISOString(), date: "2026-12-24",
+    result: "allocation-exhausted", allocationDate: new Date().toISOString().slice(0, 10),
+  })]]);
+  let trialAiCalls = 0;
+  const trialEnv = {
+    RABBIT_HOLE: { get: async (k) => kvMap2.get(k) ?? null, put: async (k, v) => kvMap2.set(k, v) },
+    AI: { run: async () => { trialAiCalls++; throw new Error("should not be called"); } },
+  };
+  const trialResult = await maybeRefreshTrial(trialEnv, { force: true });
+  assertEq(trialResult === "allocation-exhausted" && trialAiCalls === 0,
+    "trial generation skipped while allocation exhausted");
+}
+
 console.log("INTERFACE TESTS PASSED");
 
 
@@ -422,13 +554,27 @@ const previewBody = JSON.stringify({ candidates: fakeCandidates(15), excludeUrls
 const previewOff = await worker.fetch(new Request("https://futurevest.online/__preview/curate", { method: "POST", body: previewBody }), env);
 assert(previewOff.status === 404, "preview route 404s without PREVIEW_CURATE flag");
 const kvBefore = kv.get("drop:latest");
-const previewOn = await worker.fetch(
+// Neuron discipline: default preview is estimate-only, no AI call.
+const previewEstimate = await worker.fetch(
   new Request("http://localhost/__preview/curate", { method: "POST", body: previewBody }),
+  { ...env, PREVIEW_CURATE: "1" });
+const estimateJson = await previewEstimate.json();
+assert(previewEstimate.status === 200 && estimateJson.estimateOnly === true &&
+  estimateJson.neuronEstimate.typicalNeurons > 0 &&
+  estimateJson.neuronEstimate.worstCaseNeurons < 10000 &&
+  estimateJson.neuronEstimate.warning.includes("10,000"),
+  "preview defaults to neuron estimate without spending allocation");
+const previewOn = await worker.fetch(
+  new Request("http://localhost/__preview/curate", { method: "POST",
+    body: JSON.stringify({ candidates: fakeCandidates(15), excludeUrls: [], isoDate: "2026-12-25", confirmRealAi: true }) }),
   { ...env, PREVIEW_CURATE: "1" });
 const previewJson = await previewOn.json();
 assert(previewOn.status === 200 && previewJson.published === false &&
   previewJson.finds.length >= 8 && previewJson.finds.length <= 18,
-  "preview curates a dynamic count and publishes nothing");
+  "explicit real preview curates a dynamic count and publishes nothing");
+assert(previewJson.neuronEstimate.actualEstNeurons > 0 &&
+  previewJson.neuronEstimate.actualCalls.length >= 2,
+  "real preview reports per-call neuron estimate");
 assert(kv.get("drop:latest") === kvBefore, "preview leaves stored drop untouched");
 // Public-page contract: trial shown WITH demo, filter present,
 // identity in the hero (name in <h1> exactly once in visible markup).

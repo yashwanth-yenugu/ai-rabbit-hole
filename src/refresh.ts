@@ -5,6 +5,7 @@
 // without network. Gathering policy (dedupe, caps, partial failure),
 // idempotency and status recording live here and nowhere else.
 import { workersAiCurator } from "./curator";
+import { allocationDay, allocationExhaustedToday, isAllocationError } from "./budget";
 import { displayDate, istToday } from "./dates";
 import { productionSources } from "./sources";
 import { kvStore } from "./store";
@@ -117,8 +118,8 @@ async function gatherCandidates(
   }
   return candidates.map((c) => ({
     ...c,
-    signal: c.signal.slice(0, 90),
-    description: c.description.slice(0, 150),
+    signal: c.signal.slice(0, 70),
+    description: c.description.slice(0, 110),
   }));
 }
 
@@ -130,8 +131,18 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
     const status: RefreshStatus = { at: now.toISOString(), date: today, result: "error" };
     try {
       const latest = await deps.store.latest();
+      // 4006 guard: if today's free allocation (UTC day) is already
+      // exhausted, skip without gathering or AI calls — the 09:50 /
+      // 10:20 retries must not triple-spend against a dead budget.
+      // Tomorrow (next UTC day) proceeds normally.
+      const last = await deps.store.lastStatus().catch(() => null);
       if (latest && latest.isoDate === today) {
         status.result = "already-published";
+      } else if (allocationExhaustedToday(last, now)) {
+        status.result = "allocation-exhausted";
+        status.allocationDate = allocationDay(now);
+        status.error = last?.error ||
+          "daily free Workers AI allocation exhausted; retrying tomorrow";
       } else if (!deps.curator) {
         status.result = "awaiting-ai-binding";
       } else {
@@ -140,7 +151,8 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
         if (candidates.length < 12) {
           throw new Error("only " + candidates.length + " candidates gathered");
         }
-        const { finds, model, review } = await deps.curator.curate(candidates, today);
+        const { finds, model, review, usage } = await deps.curator.curate(candidates, today);
+        if (usage) status.estNeurons = usage.totalEstNeurons;
         await deps.store.publish({
           isoDate: today, date: displayDate(today), finds, model,
           generatedAt: clock().toISOString(),
@@ -152,8 +164,13 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
         if (review) status.review = review;
       }
     } catch (err) {
-      status.result = "error";
       status.error = String((err as Error)?.message || err).slice(0, 300);
+      if (isAllocationError(err)) {
+        status.result = "allocation-exhausted";
+        status.allocationDate = allocationDay(now);
+      } else {
+        status.result = "error";
+      }
     }
     await deps.store.recordStatus(status);
     console.log("rabbit-hole refresh", JSON.stringify(status));

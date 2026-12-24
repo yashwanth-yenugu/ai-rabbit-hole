@@ -10,12 +10,16 @@
 // Invalid specs are rejected and the previous trial stays up.
 
 import { currentDrop } from "./store";
+import {
+  AllocationExhaustedError, LLAMA70_MODEL, SCOUT_MODEL, TRIAL_MAX_TOKENS,
+  allocationDay, allocationExhaustedToday, isAllocationError,
+} from "./budget";
 import type { DemoSpec, Env, Find, Trial } from "./types";
 
-const AI_MODELS = [
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-  "@cf/meta/llama-4-scout-17b-16e-instruct",
-];
+// Neuron budget: Scout primary (output 2.6x cheaper than the 70B),
+// 70B only as fallback on invalid output; 4006 aborts immediately.
+export const TRIAL_MODELS = [SCOUT_MODEL, LLAMA70_MODEL];
+const AI_MODELS = TRIAL_MODELS;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const ATTEMPT_GATE_MS = 6 * 60 * 60 * 1000; // page-load trigger throttle
 const MAX_SPEC_BYTES = 6000;
@@ -251,8 +255,8 @@ export async function generateTrial(deps: TrialDeps): Promise<Trial> {
   for (const model of AI_MODELS) {
     try {
       const out: unknown = await deps.ai.run(
-        model as "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-        { messages: [{ role: "user", content: prompt }], max_tokens: 1500 },
+        model as "@cf/meta/llama-4-scout-17b-16e-instruct",
+        { messages: [{ role: "user", content: prompt }], max_tokens: TRIAL_MAX_TOKENS },
       );
       const parsed = parseResponse(out);
       const demo = validateDemoSpec(parsed.demo);
@@ -281,6 +285,10 @@ export async function generateTrial(deps: TrialDeps): Promise<Trial> {
       console.log("rabbit-hole trial", JSON.stringify({ result: "generated", name: trial.name, model }));
       return trial;
     } catch (err) {
+      if (isAllocationError(err)) {
+        throw new AllocationExhaustedError(
+          String((err as Error)?.message || err).slice(0, 300));
+      }
       failures.push(model + ": " + String((err as Error)?.message || err).slice(0, 200));
     }
   }
@@ -319,6 +327,17 @@ export async function maybeRefreshTrial(
   const now = new Date();
   const trial = await readTrial(env.RABBIT_HOLE);
   if (!isStale(trial, now)) return "fresh";
+  // 4006 guard: if today's free allocation (UTC day) is exhausted —
+  // recorded by either the daily refresh or a trial attempt — make
+  // no AI calls until tomorrow, cron or page load alike.
+  for (const key of ["status:last-run", "trial:status"]) {
+    try {
+      const raw = await env.RABBIT_HOLE.get(key);
+      if (raw && allocationExhaustedToday(JSON.parse(raw), now)) {
+        return "allocation-exhausted";
+      }
+    } catch { /* unreadable status: fall through to attempt gate */ }
+  }
   if (!opts.force) {
     // Gate is per prompt version: a version bump must regenerate
     // promptly, not wait out the previous version's attempt gate.
@@ -342,10 +361,13 @@ export async function maybeRefreshTrial(
     return "generated";
   } catch (err) {
     const error = String((err as Error)?.message || err).slice(0, 300);
+    const result = isAllocationError(err) ? "allocation-exhausted" : "error";
     await env.RABBIT_HOLE.put("trial:status", JSON.stringify({
-      at: now.toISOString(), result: "error", error,
+      at: now.toISOString(), result, error,
+      ...(result === "allocation-exhausted"
+        ? { allocationDate: allocationDay(now) } : {}),
     }));
-    console.log("rabbit-hole trial", JSON.stringify({ result: "error", error }));
-    return "error";
+    console.log("rabbit-hole trial", JSON.stringify({ result, error }));
+    return result;
   }
 }

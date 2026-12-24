@@ -76,6 +76,11 @@ export interface RefreshStatus {
   model?: string;
   review?: string; // reviewer verdict summary, status only, never rendered
   error?: string;
+  // UTC day the free Workers AI allocation was exhausted (4006);
+  // same-day cron retries check this and skip without AI calls.
+  allocationDate?: string;
+  // Estimated neurons the run spent (chars/4 x published rates).
+  estNeurons?: number;
 }
 
 // --- Adapter seams for the refresh module (see refresh.ts) ---
@@ -88,7 +93,10 @@ export interface CandidateSource {
 }
 
 export interface Curator {
-  curate(candidates: Candidate[], isoDate: string): Promise<{ finds: Find[]; model: string; review?: string }>;
+  curate(candidates: Candidate[], isoDate: string): Promise<{
+    finds: Find[]; model: string; review?: string;
+    usage?: { calls: import("./budget").AiCallEstimate[]; totalEstNeurons: number };
+  }>;
 }
 
 export interface DropStore {
