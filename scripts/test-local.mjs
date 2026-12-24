@@ -20,6 +20,7 @@ const fakeStore = () => {
   let drop = null, status = null;
   return {
     latest: async () => drop,
+    recentUrls: async () => new Set(),
     publish: async (d) => { drop = d; },
     recordStatus: async (s) => { status = s; },
     lastStatus: async () => status,
@@ -73,8 +74,8 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
     run: async () => {
       calls++;
       if (calls === 1) return { response: "" };
-      const finds = candidates.slice(0, 12).map((c) => ({
-        category: "Model", title: c.title, hook: "h", why: "w",
+      const finds = candidates.slice(0, 12).map((c, i) => ({
+        category: ["Model", "Skill", "Plugin", "Fun"][i % 4], title: c.title, hook: "h", why: "w",
         tryThis: "t", source: c.source, url: c.url,
       }));
       finds.push({ category: "Model", title: "invented", hook: "h", why: "w", tryThis: "t", source: "x", url: "https://invented.example/" });
@@ -156,7 +157,7 @@ import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchT
     "prompt carries README intro and install snippet");
   const raw = { finds: cands.map((c, i) => ({
     categoryReason: "private reasoning " + i,
-    category: i === 0 ? "Model" : "Dev tool", featured: i === 0,
+    category: i === 0 ? "Model" : ["Skill", "Plugin", "Fun", "Dev tool"][i % 4], featured: i === 0,
     title: c.title, url: c.url, source: c.source,
     hook: i === 1 ? "A CLI for agents. It provides a comprehensive toolkit." : "A concrete thing.",
     why: "Grounded reason.", tryThis: "Run it once.",
@@ -169,13 +170,60 @@ import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchT
   const hf = [{ title: "acme/model-x", url: "https://huggingface.co/acme/model-x",
     source: "huggingface.co", signal: "trending", description: "" }, ...fakeCandidates(11, "e")];
   const hfFinds = validate({ finds: hf.map((c, i) => ({
-    category: i === 0 ? "Model" : "Dev tool", title: c.title, url: c.url, source: c.source,
+    category: i === 0 ? "Model" : ["Skill", "Plugin", "Fun", "Dev tool"][i % 4], title: c.title, url: c.url, source: c.source,
     hook: "h", why: "w", tryThis: "t",
   })) }, hf);
   assertEq(hfFinds[0].category === "Model", "real HF model keeps Model category");
   const ex = extractReadme("# Title\n\n[![badge](x)](y)\n\nMeshForge edits meshes in the browser.\n\n## Install\n\n```bash\nnpm install -g meshforge\nmeshforge serve\n```\n");
   assertEq(ex.readmeIntro.includes("edits meshes"), "README intro extracted");
   assertEq(ex.install === "npm install -g meshforge", "install command extracted");
+}
+
+
+// --- Day 2: cross-day dedupe, clustering, diversity, Read ---
+import { selectCandidates, isNearDuplicate } from "../src/refresh.ts";
+import { compositionIssues } from "../src/curator.ts";
+{
+  const mk = (title, url, source) => ({ title, url, source, signal: "s", description: "d" });
+  const gh = Array.from({length: 24}, (_, i) => mk(`owner${i}/repo${i}`, `https://github.com/owner${i}/repo${i}`, "github.com"));
+  const hn = Array.from({length: 10}, (_, i) => mk(`Headline${i} topic${i} release${i}`, `https://news.example/${i}`, "news.ycombinator.com"));
+  const dev = Array.from({length: 8}, (_, i) => mk(`Essay${i} subject${i} notes${i}`, `https://dev.to/x/${i}`, "dev.to"));
+  const hf = Array.from({length: 8}, (_, i) => mk(`org/model-${i}`, `https://huggingface.co/org/model-${i}`, "huggingface.co"));
+  const sel = selectCandidates([...gh, ...hn, ...dev, ...hf], new Set(["https://github.com/owner0/repo0"]));
+  assertEq(sel.length === 30, "selection caps prompt at 30");
+  assertEq(!sel.some((c) => c.url.includes("owner0")), "cross-day URL excluded");
+  assertEq(sel.filter((c) => c.source === "github.com").length <= 14, "github prompt cap");
+  assertEq(sel.filter((c) => c.source === "news.ycombinator.com").length >= 5, "HN represented in prompt");
+  assertEq(sel.filter((c) => c.source === "dev.to").length >= 4, "DEV represented in prompt");
+  assertEq(sel.filter((c) => c.source === "huggingface.co").length >= 4, "HF represented in prompt");
+  // Near-duplicate clustering: companion kit of same owner/stem dropped.
+  const pair = [mk("acme/agentkit", "https://github.com/acme/agentkit", "github.com"),
+                mk("acme/agentkit-upgrade-kit", "https://github.com/acme/agentkit-upgrade-kit", "github.com"),
+                mk("other/thing", "https://github.com/other/thing", "github.com")];
+  assertEq(isNearDuplicate(pair[0], pair[1]), "companion kit is near-duplicate");
+  assertEq(selectCandidates(pair, new Set()).length === 2, "cluster keeps one of near-dupes");
+  // Refresh-level cross-day exclusion through the store seam.
+  const store = fakeStore();
+  store.recentUrls = async () => new Set(["https://example.com/c0", "https://example.com/c1"]);
+  let seenByCurator = [];
+  const run = createRefresher({ sources: [{ name: "up", gather: async () => fakeCandidates(15) }],
+    curator: { curate: async (cands) => { seenByCurator = cands; return okCurator.curate(cands); } },
+    store, clock: fixedClock });
+  await run();
+  assertEq(!seenByCurator.some((c) => c.url.endsWith("/c0") || c.url.endsWith("/c1")), "refresh excludes recent drop URLs");
+  // Validate caps + Read guard + new filler.
+  const cands = [...gh.slice(0, 10), ...hn.slice(0, 4), ...dev.slice(0, 2), ...hf.slice(0, 2)];
+  const raw = { finds: cands.map((c, i) => ({ category: "Dev tool", title: c.title, url: c.url, source: c.source,
+    hook: "Concrete hook.", why: i === 0 ? "It provides a convenient way to do things. Real reason here." : "Real reason.",
+    tryThis: "Do the thing." })) };
+  const finds = validate(raw, cands);
+  assertEq(finds.filter((f) => f.source === "github.com").length <= 6, "github cap 6 enforced in validate");
+  assertEq(finds.filter((f) => f.category === "Dev tool").length <= 5, "Dev tool cap 5 enforced");
+  assertEq(finds.filter((f) => f.category === "Read").length >= 2, "HN/DEV articles become Read");
+  assertEq(!JSON.stringify(finds).includes("convenient way"), "new filler stripped");
+  assertEq(compositionIssues(finds, cands).length === 0, "composition minimums satisfied");
+  const prompt = buildPrompt(cands, "2026-12-25");
+  assertEq(prompt.includes("at most 6 finds from github.com") && prompt.includes("Read: news"), "prompt carries quotas and Read definition");
 }
 
 console.log("INTERFACE TESTS PASSED");
@@ -199,7 +247,10 @@ const env = {
       const candidates = JSON.parse(prompt.slice(prompt.indexOf("Candidates:\n") + 12));
       console.log("candidates in prompt:", candidates.length);
       const finds = candidates.slice(0, 12).map((c, i) => ({
-        category: "Dev tool", featured: i === 0, title: c.title,
+        category: c.source === "huggingface.co" ? "Model"
+          : (c.source === "dev.to" || c.source === "news.ycombinator.com") ? "Read"
+          : ["Dev tool", "Skill", "Plugin", "Fun"][i % 4],
+        featured: i === 0, title: c.title,
         hook: "Local test hook.", why: "Local test why.", tryThis: "Local test try.",
         source: c.source, url: c.url,
       }));

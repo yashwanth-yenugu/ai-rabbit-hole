@@ -6,7 +6,7 @@ export interface Env {
   AI: Ai;
 }
 
-export type Category = "Skill" | "Plugin" | "Dev tool" | "Model" | "Fun";
+export type Category = "Skill" | "Plugin" | "Dev tool" | "Model" | "Read" | "Fun";
 
 export interface Find {
   category: Category;
@@ -65,6 +65,9 @@ export interface Curator {
 
 export interface DropStore {
   latest(): Promise<Drop | null>;
+  // URLs published in the `days` drops before `todayIso` (cross-day
+  // dedupe: a find never repeats within a week).
+  recentUrls(todayIso: string, days: number): Promise<Set<string>>;
   publish(drop: Drop): Promise<void>;
   recordStatus(status: RefreshStatus): Promise<void>;
   lastStatus(): Promise<RefreshStatus | null>;

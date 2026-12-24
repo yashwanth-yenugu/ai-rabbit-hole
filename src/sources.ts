@@ -91,9 +91,9 @@ const githubSource: CandidateSource = {
 const hackerNewsSource: CandidateSource = {
   name: "hacker-news",
   async gather(now) {
-    const dayAgo = Math.floor(now.getTime() / 1000) - 36 * 3600;
+    const dayAgo = Math.floor(now.getTime() / 1000) - 48 * 3600;
     const data = await getJson(
-      `https://hn.algolia.com/api/v1/search_by_date?query=AI&tags=story&numericFilters=created_at_i>${dayAgo},points>25&hitsPerPage=15`,
+      `https://hn.algolia.com/api/v1/search_by_date?query=AI&tags=story&numericFilters=created_at_i>${dayAgo},points>15&hitsPerPage=20`,
     );
     return asArray(asRecord(data).hits).filter((h) => h.url).map((h) => ({
       title: str(h.title), url: str(h.url), source: "news.ycombinator.com",

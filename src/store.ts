@@ -11,6 +11,21 @@ export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
       const drop = JSON.parse(raw);
       return drop && drop.date && Array.isArray(drop.finds) && drop.finds.length ? drop : null;
     },
+    async recentUrls(todayIso, days) {
+      const urls = new Set<string>();
+      const base = new Date(todayIso + "T12:00:00Z").getTime();
+      const keys = Array.from({ length: days }, (_, i) =>
+        "drop:" + new Date(base - (i + 1) * 864e5).toISOString().slice(0, 10));
+      const raws = await Promise.all(keys.map((k) => kv.get(k).catch(() => null)));
+      for (const raw of raws) {
+        if (!raw) continue;
+        try {
+          const drop = JSON.parse(raw);
+          for (const f of drop.finds || []) if (f.url) urls.add(f.url);
+        } catch { /* corrupt archive entry: ignore, dedupe is best-effort */ }
+      }
+      return urls;
+    },
     async publish(drop) {
       await kv.put("drop:latest", JSON.stringify(drop));
       await kv.put("drop:" + drop.isoDate, JSON.stringify(drop));

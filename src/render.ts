@@ -28,6 +28,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   "Plugin": "#db2777",
   "Dev tool": "#2563eb",
   "Model": "#059669",
+  "Read": "#0e7490",
   "Fun": "#d97706",
 };
 const dot = (category: string): string =>
