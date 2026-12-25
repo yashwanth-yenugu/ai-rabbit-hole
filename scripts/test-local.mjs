@@ -445,8 +445,9 @@ import {
   try { await workersAiCurator(allocReviewAi).curate(candidates, "2026-12-24"); }
   catch (err) { reviewErr = err; }
   assertEq(isAllocationError(reviewErr), "4006 in reviewer aborts, not swallowed");
-  // Refresh guard: allocation-exhausted status recorded, same-UTC-day
-  // retry skips sources+curator entirely, next UTC day proceeds.
+  // Refresh guard: allocation-exhausted status recorded, retries
+  // within 3h skip sources+curator entirely without re-arming the
+  // guard, and a retry after expiry proceeds (rolling window).
   const store = fakeStore();
   let gatherCalls = 0, curateCalls = 0;
   const allocCurator = { curate: async () => {
@@ -460,11 +461,36 @@ import {
     "4006 records allocation-exhausted status with UTC date");
   const st2 = await runDay1();
   assertEq(st2.result === "allocation-exhausted" && gatherCalls === 1 && curateCalls === 1,
-    "same-day retry skips gathering and AI calls");
-  const runDay2 = createRefresher({ sources, curator: okCurator, store,
-    clock: () => new Date("2026-12-25T04:00:00Z") });
-  const st3 = await runDay2();
-  assertEq(st3.result === "published", "next UTC day proceeds normally");
+    "retry within guard window skips gathering and AI calls");
+  assertEq(st2.at === st1.at,
+    "guard skip preserves original exhaustion timestamp (no re-arm)");
+  // 2h59m after exhaustion: still guarded. 3h01m: expired, proceeds.
+  const t0 = Date.parse(st1.at);
+  const runGuarded = createRefresher({ sources, curator: okCurator, store,
+    clock: () => new Date(t0 + 179 * 60 * 1000) });
+  const stG = await runGuarded();
+  assertEq(stG.result === "allocation-exhausted" && curateCalls === 1,
+    "guard still active just before 3h expiry");
+  const runExpired = createRefresher({ sources, curator: okCurator, store,
+    clock: () => new Date(t0 + 181 * 60 * 1000) });
+  const st3 = await runExpired();
+  assertEq(st3.result === "published", "retry after guard expiry proceeds same day");
+  // A fresh 4006 after expiry re-arms the guard from the new time.
+  const store2 = fakeStore();
+  let curateCalls2 = 0;
+  const allocCurator2 = { curate: async () => {
+    curateCalls2++;
+    throw new Error("4006: you have used up your daily free allocation of 10,000 neurons");
+  } };
+  const runRearm1 = createRefresher({ sources, curator: allocCurator2, store: store2,
+    clock: () => new Date(t0 + 4 * 3600 * 1000) });
+  const stR1 = await runRearm1();
+  const runRearm2 = createRefresher({ sources, curator: allocCurator2, store: store2,
+    clock: () => new Date(t0 + 5 * 3600 * 1000) });
+  const stR2 = await runRearm2();
+  assertEq(stR1.result === "allocation-exhausted" && stR2.result === "allocation-exhausted"
+    && curateCalls2 === 1 && stR2.at === stR1.at,
+    "fresh 4006 re-arms guard; retry inside new window skips");
   // Trial guard: exhausted allocation blocks trial AI calls.
   const kvMap2 = new Map([["status:last-run", JSON.stringify({
     at: new Date().toISOString(), date: "2026-12-24",

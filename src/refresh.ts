@@ -5,7 +5,7 @@
 // without network. Gathering policy (dedupe, caps, partial failure),
 // idempotency and status recording live here and nowhere else.
 import { workersAiCurator } from "./curator";
-import { allocationDay, allocationExhaustedToday, isAllocationError } from "./budget";
+import { allocationDay, allocationExhaustedRecently, isAllocationError } from "./budget";
 import { displayDate, istToday } from "./dates";
 import { productionSources } from "./sources";
 import { kvStore } from "./store";
@@ -131,18 +131,20 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
     const status: RefreshStatus = { at: now.toISOString(), date: today, result: "error" };
     try {
       const latest = await deps.store.latest();
-      // 4006 guard: if today's free allocation (UTC day) is already
-      // exhausted, skip without gathering or AI calls — the 09:50 /
-      // 10:20 retries must not triple-spend against a dead budget.
-      // Tomorrow (next UTC day) proceeds normally.
+      // 4006 guard: if the free allocation was exhausted within the
+      // last 3 hours, skip without gathering or AI calls. The window
+      // is rolling (~24h), so a later retry the same day can succeed
+      // once the old burn ages out; preserve the original exhaustion
+      // timestamp so skipped retries don't re-arm the guard.
       const last = await deps.store.lastStatus().catch(() => null);
       if (latest && latest.isoDate === today) {
         status.result = "already-published";
-      } else if (allocationExhaustedToday(last, now)) {
+      } else if (allocationExhaustedRecently(last, now)) {
         status.result = "allocation-exhausted";
-        status.allocationDate = allocationDay(now);
+        status.allocationDate = last?.allocationDate || allocationDay(now);
+        if (last?.at) status.at = last.at;
         status.error = last?.error ||
-          "daily free Workers AI allocation exhausted; retrying tomorrow";
+          "daily free Workers AI allocation exhausted; retrying later";
       } else if (!deps.curator) {
         status.result = "awaiting-ai-binding";
       } else {

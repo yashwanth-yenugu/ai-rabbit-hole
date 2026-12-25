@@ -31,8 +31,9 @@ working client-side category filter.
 
 ## How it works
 
-Cron Triggers fire at 08:50, 09:50 and 10:20 IST (03:20, 04:20 and
-04:50 UTC; the later two are idempotent retries). The scheduled
+Cron Triggers fire at 08:50, 09:50, 10:20 and 12:30 IST (03:20,
+04:20, 04:50 and 07:00 UTC; the later ones are idempotent retries,
+the 12:30 one a late catch-up for allocation-exhausted mornings). The scheduled
 handler gathers candidates from public sources (GitHub search for
 new ai-agents/mcp/llm repos, Hacker News, Hugging Face trending
 models, DEV), curates a dynamic number of finds (8-18, however many
@@ -125,10 +126,15 @@ Guards that keep it there: prompt-size budget enforced in
 prompt), output-token caps per role, at most one repair pass,
 revision skipped on a clean reviewer verdict, and a **4006 guard**:
 any allocation error aborts the run immediately (no fallback
-spend), records `status:last-run` as `allocation-exhausted` with
-the UTC date, and same-day cron retries / trial triggers check
-that status and skip without AI calls. The next UTC day proceeds
-normally; the previous drop stays live meanwhile. `/health`
+spend), records `status:last-run` as `allocation-exhausted`, and
+cron retries / trial triggers check that status and skip without
+AI calls for **3 hours**. The allocation behaves like a rolling
+24-hour window, not a 00:00 UTC reset (observed 25 Dec 2026: the
+previous day's ~12,203-neuron preview burn still counted the next
+morning, then aged out during the day), so after the guard expires
+a same-day retry — the 12:30 IST trigger exists for this — can
+succeed; a fresh 4006 re-arms the guard. The previous drop stays
+live meanwhile. `/health`
 reports the last run including its estimated neuron spend.
 
 **Preview discipline:** preview runs call real Workers AI and
@@ -245,8 +251,8 @@ Cloudflare's own GitHub connection and build token.
 ## Troubleshooting
 
 - **Site shows yesterday's drop:** check `/health`. `lastRun`
-  records the latest cron result and error. The 09:50 and 10:20 IST
-  retries usually recover a failed 08:50 run on their own.
+  records the latest cron result and error. The 09:50, 10:20 and
+  12:30 IST retries usually recover a failed 08:50 run on their own.
 - **Build failed after a push:** open the Worker's *Settings ->
   Builds* in the Cloudflare dashboard for logs. The usual causes
   are a typecheck error or `npm test` failing to gather candidates

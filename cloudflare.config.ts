@@ -24,6 +24,9 @@ export default defineConfig({
 			triggers.scheduled({
 				schedule: "50 4 * * *",
 			}),
+			triggers.scheduled({
+				schedule: "0 7 * * *",
+			}),
 		],
 		env: {
 			RABBIT_HOLE: bindings.kv({

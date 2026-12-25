@@ -1,10 +1,15 @@
 // Workers AI neuron budget (24 Dec 2026): the site runs on the free
-// daily allocation of 10,000 neurons, resetting 00:00 UTC, with no
+// daily allocation of 10,000 neurons with no
 // paid plan (Yashwanth's choice). Exhaustion that day came from
 // repeated preview runs, not one daily pipeline run — so the models
 // are ordered cheapest-first, prompts are size-capped, output tokens
 // are capped, and a 4006 allocation error aborts the whole run and
-// blocks same-day retries instead of burning calls on every cron.
+// blocks retries for a few hours instead of burning calls on every
+// cron. Observed 25 Dec 2026: the allocation behaves like a rolling
+// 24-hour window, not a 00:00 UTC reset — the previous day's
+// ~12,203-neuron preview burn still counted the next morning, then
+// aged out during the day. So the guard expires after 3 hours and a
+// later retry may succeed the same day; a fresh 4006 re-arms it.
 //
 // Neuron rates per million tokens (Cloudflare Workers AI pricing,
 // verified 2026-12-24). Estimates use chars/4 as the token proxy.
@@ -95,16 +100,25 @@ export function isAllocationError(err: unknown): boolean {
   return /\b4006\b/.test(msg) || /daily free allocation/i.test(msg);
 }
 
-// The allocation window is the UTC day (resets 00:00 UTC), which is
-// not the IST drop date — guard comparisons must use this.
+// UTC day label kept in status for information only; the guard
+// itself is timestamp-based (rolling window, see header).
 export const allocationDay = (now: Date): string =>
   now.toISOString().slice(0, 10);
 
-export function allocationExhaustedToday(
+export const ALLOCATION_GUARD_MS = 3 * 60 * 60 * 1000;
+
+// True while the last 4006 is younger than ALLOCATION_GUARD_MS.
+// Callers that skip because of the guard must preserve the original
+// exhaustion timestamp in the status they record, or each skipped
+// retry would re-arm the guard and it would never expire.
+export function allocationExhaustedRecently(
   status: { result?: string; allocationDate?: string; at?: string } | null | undefined,
   now: Date,
 ): boolean {
   if (!status || status.result !== "allocation-exhausted") return false;
-  const day = status.allocationDate || (status.at || "").slice(0, 10);
+  const at = status.at ? Date.parse(status.at) : NaN;
+  if (Number.isFinite(at)) return now.getTime() - at < ALLOCATION_GUARD_MS;
+  // Legacy status without a timestamp: fall back to UTC-day match.
+  const day = status.allocationDate || "";
   return day === allocationDay(now);
 }

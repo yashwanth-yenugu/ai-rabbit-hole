@@ -76,8 +76,8 @@ export interface RefreshStatus {
   model?: string;
   review?: string; // reviewer verdict summary, status only, never rendered
   error?: string;
-  // UTC day the free Workers AI allocation was exhausted (4006);
-  // same-day cron retries check this and skip without AI calls.
+  // UTC day the free Workers AI allocation was exhausted (4006),
+  // informational; the guard itself expires 3h after `at`.
   allocationDate?: string;
   // Estimated neurons the run spent (chars/4 x published rates).
   estNeurons?: number;

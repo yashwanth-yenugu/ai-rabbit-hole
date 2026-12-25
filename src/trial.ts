@@ -12,7 +12,7 @@
 import { currentDrop } from "./store";
 import {
   AllocationExhaustedError, LLAMA70_MODEL, SCOUT_MODEL, TRIAL_MAX_TOKENS,
-  allocationDay, allocationExhaustedToday, isAllocationError,
+  allocationDay, allocationExhaustedRecently, isAllocationError,
 } from "./budget";
 import type { DemoSpec, Env, Find, Trial } from "./types";
 
@@ -327,13 +327,14 @@ export async function maybeRefreshTrial(
   const now = new Date();
   const trial = await readTrial(env.RABBIT_HOLE);
   if (!isStale(trial, now)) return "fresh";
-  // 4006 guard: if today's free allocation (UTC day) is exhausted —
-  // recorded by either the daily refresh or a trial attempt — make
-  // no AI calls until tomorrow, cron or page load alike.
+  // 4006 guard: if the free allocation was exhausted within the
+  // last 3 hours — recorded by either the daily refresh or a trial
+  // attempt — make no AI calls, cron or page load alike. After the
+  // guard expires a retry may succeed (rolling window).
   for (const key of ["status:last-run", "trial:status"]) {
     try {
       const raw = await env.RABBIT_HOLE.get(key);
-      if (raw && allocationExhaustedToday(JSON.parse(raw), now)) {
+      if (raw && allocationExhaustedRecently(JSON.parse(raw), now)) {
         return "allocation-exhausted";
       }
     } catch { /* unreadable status: fall through to attempt gate */ }
