@@ -77,8 +77,11 @@ validation so a thin generation retries on the fallback model
 instead of publishing; the demo is always labelled as generated
 by Workers AI following the tool's own published instructions,
 with the tool itself not run. A failed/invalid generation keeps
-the previous demo (or the honestly labelled seed example after a
-prompt-version bump) and logs `trial:status`. Page loads also trigger generation in the
+the previous generated demo and logs `trial:status`. There is no
+hand-written demo, not even as a fallback: before the first
+generation lands, the trial section shows the tool info with a
+plain "demo will appear here" state, and a stale generated demo
+keeps serving while regeneration is pending. Page loads also trigger generation in the
 background when stale, gated by a KV attempt timestamp so it
 cannot loop. First trial was heydamir/unslop (Yashwanth's pick and
 verdict); later verdicts are labelled as the AI pipeline's.

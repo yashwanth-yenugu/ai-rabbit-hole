@@ -126,7 +126,9 @@ export interface Trial {
   verdict: string;
   verdictBy: "yashwanth" | "workers-ai";
   verdictWhy?: string;
-  demo: DemoSpec;
+  // Absent until Workers AI generates one. Never hand-written:
+  // no seed/example demo exists anywhere (Yashwanth, 25 Dec 2026).
+  demo?: DemoSpec;
   generatedAt: string;
   model?: string;
   seed?: boolean;

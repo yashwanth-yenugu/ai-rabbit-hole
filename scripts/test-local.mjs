@@ -90,7 +90,7 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
   assertEq(finds.length >= 8 && finds.length <= 18 && finds[0].featured, "validation filters invented finds");
 }
 // --- Weekly trial pipeline: generation, validation, staleness ---
-import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, SEED_TRIAL, readTrial, currentTrial, fetchToolInstructions } from "../src/trial.ts";
+import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, FIRST_TRIAL, readTrial, currentTrial, fetchToolInstructions } from "../src/trial.ts";
 {
   // Malicious / oversized / malformed specs are rejected.
   const bad = [
@@ -107,11 +107,11 @@ import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, SEED_TRIA
   }
   // Staleness: seed/missing/fresh/old.
   assertEq(isStale(null, new Date()), "missing trial stale");
-  assertEq(isStale(SEED_TRIAL, new Date()), "seed trial stale (triggers first AI demo)");
-  assertEq(!isStale({ ...SEED_TRIAL, seed: false, generatedAt: new Date().toISOString() }, new Date()), "fresh trial not stale");
-  assertEq(isStale({ ...SEED_TRIAL, seed: false, generatedAt: "2026-12-01T00:00:00Z" }, new Date("2026-12-23T00:00:00Z")), "old trial stale");
+  assertEq(isStale(FIRST_TRIAL, new Date()), "seed trial stale (triggers first AI demo)");
+  assertEq(!isStale({ ...FIRST_TRIAL, seed: false, generatedAt: new Date().toISOString() }, new Date()), "fresh trial not stale");
+  assertEq(isStale({ ...FIRST_TRIAL, seed: false, generatedAt: "2026-12-01T00:00:00Z" }, new Date("2026-12-23T00:00:00Z")), "old trial stale");
   // Prompt-version bump makes a fresh-but-old-prompt demo stale.
-  assertEq(isStale({ ...SEED_TRIAL, seed: false, promptVersion: 1, generatedAt: new Date().toISOString() }, new Date()), "old prompt-version trial stale");
+  assertEq(isStale({ ...FIRST_TRIAL, seed: false, promptVersion: 1, generatedAt: new Date().toISOString() }, new Date()), "old prompt-version trial stale");
   // Serving: stale generated demo keeps serving (never seed once a
   // generated demo exists); seed only when KV empty/seed-only. The
   // stale spec below fails v4 quality gates but must still serve.
@@ -119,7 +119,7 @@ import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, SEED_TRIA
     beforeTitle: "Unlock Revolutionary Invoicing", beforeBody: "Sup",
     beforeCta: "Try Now", afterTitle: "Simplified Invoicing for Freelancers",
     afterBody: "Thin.", afterCta: "Try Now" };
-  const staleTrial = { ...SEED_TRIAL, seed: false, promptVersion: 3,
+  const staleTrial = { ...FIRST_TRIAL, seed: false, promptVersion: 3,
     generatedAt: "2026-12-23T16:51:59.123Z", demo: staleDemo };
   const kvWith = (v) => ({ RABBIT_HOLE: { get: async () => v } });
   const servedStale = await currentTrial(kvWith(JSON.stringify(staleTrial)));
@@ -128,7 +128,7 @@ import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, SEED_TRIA
     "stale v3 generated demo served, not seed");
   const servedSeed = await currentTrial(kvWith(null));
   assertEq(servedSeed.seed === true, "seed only when KV empty");
-  const servedSeedOnly = await currentTrial(kvWith(JSON.stringify(SEED_TRIAL)));
+  const servedSeedOnly = await currentTrial(kvWith(JSON.stringify(FIRST_TRIAL)));
   assertEq(servedSeedOnly.seed === true, "seed when KV holds only seed");
   // Self-describing demo copy is rejected (the v1 "Generic UI" failure).
   let bannedThrew = false;
@@ -149,7 +149,7 @@ import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, SEED_TRIA
   assertEq(rejects({ ...sharp, afterBody: "Draft, send and track invoices for clients, with reminders, records and reports kept together in one calm place." }),
     "rejects an After body with no concrete detail");
   assertEq(rejects({ ...sharp, afterKicker: "Billing, but better" }), "rejects an After kicker that names no audience");
-  assertEq(!rejects(SEED_TRIAL.demo), "seed demo passes the v4 gates it serves under");
+  assertEq(FIRST_TRIAL.demo === undefined, "no hand-written demo exists, not even as fallback");
   const verdictRejects = (v) => { try { validateVerdictWhy(v); return false; } catch { return true; } };
   assertEq(verdictRejects("It helps to create a deliberate and crafted design for a product's UI"),
     "rejects filler verdictWhy (the v3 live line)");
@@ -371,7 +371,7 @@ import { page, installCommand } from "../src/render.ts";
   const topped = backfillFinds(finds.slice(0, 6), cands);
   assertEq(topped.length === MIN_FINDS, "backfill still tops up to minimum with metadata present");
   // Render: badge, meta row with drop date, copy button.
-  const html = page({ isoDate: "2026-12-24", date: "24 December 2026", finds }, SEED_TRIAL,
+  const html = page({ isoDate: "2026-12-24", date: "24 December 2026", finds }, FIRST_TRIAL,
     new Date("2026-12-25T05:00:00Z")); // 10:30 IST on the 25th
   assertEq(html.includes('class="source-badge">github.com<'), "source badge rendered");
   assertEq(html.includes("★ 1.2k stars") && html.includes("TypeScript") && html.includes("MIT"),
@@ -380,11 +380,11 @@ import { page, installCommand } from "../src/render.ts";
     "likes/downloads/licence on model card");
   assertEq(html.includes("24 December 2026"), "drop date on card");
   assertEq(html.includes('data-copy="npm install -g agentkit"'), "copy button carries exact install command");
-  // Day 4: seed demo honestly labelled as an example (not passed off
-  // as AI-generated), with its audience kicker rendered.
-  assertEq(html.includes("Hand-written example. Workers AI generates this week's demo")
-    && html.includes("tool itself is not run"), "seed trial disclaimer is honest");
-  assertEq(html.includes("For small teams shipping weekly"), "after kicker rendered from demo spec");
+  // No generated demo yet: tool info + plain will-appear state,
+  // no slider, no invented demo copy.
+  assertEq(html.includes("will appear here once ready")
+    && !html.includes('id="demo-slider"') && !html.includes("Hand-written"),
+    "no-demo state is plain, no fake demo rendered");
   assertEq(html.includes('querySelectorAll("[data-copy]")') && html.includes("Copied ✓"),
     "copy handler with visible feedback rendered");
   assertEq(!html.includes("curl evil.example"), "model-invented install never rendered");
@@ -394,17 +394,18 @@ import { page, installCommand } from "../src/render.ts";
     && html.includes("Latest AI finds") && html.includes("See the latest finds")
     && !html.includes("Auto-published this morning"),
     "stale drop labelled Latest, not Today's");
-  const todayHtml = page({ isoDate: "2026-12-25", date: "25 December 2026", finds }, SEED_TRIAL,
+  const todayHtml = page({ isoDate: "2026-12-25", date: "25 December 2026", finds }, FIRST_TRIAL,
     new Date("2026-12-25T05:00:00Z"));
   assertEq(todayHtml.includes("<strong>Today&rsquo;s drop:</strong> 25 December 2026")
     && todayHtml.includes("Today&rsquo;s AI finds"),
     "today's drop labelled Today's");
   const seedHtml = page({ isoDate: "2026-12-22", date: "22 December 2026", finds, seed: true },
-    SEED_TRIAL, new Date("2026-12-25T05:00:00Z"));
+    FIRST_TRIAL, new Date("2026-12-25T05:00:00Z"));
   const staleHtml = page({ isoDate: "2026-12-24", date: "24 December 2026", finds },
-    { ...SEED_TRIAL, seed: false, stale: true }, new Date("2026-12-25T05:00:00Z"));
+    { ...FIRST_TRIAL, seed: false, stale: true, demo: { kind: "before-after", instruction: "Drag the slider.", beforeTitle: "Unlock Revolutionary Invoicing", beforeBody: "Sup", beforeCta: "Try Now", afterKicker: "For freelancers who bill monthly", afterTitle: "Send the invoice, get paid Friday.", afterBody: "Draft one invoice in two minutes.", afterCta: "Send your first invoice" } }, new Date("2026-12-25T05:00:00Z"));
   assertEq(staleHtml.includes("A refreshed demo is prepared automatically")
-    && !staleHtml.includes("Hand-written example"),
+    && staleHtml.includes("For freelancers who bill monthly")
+    && !staleHtml.includes("Hand-written"),
     "stale generated demo disclaimer, no hand-written label");
   assertEq(seedHtml.includes("<strong>Latest drop:</strong> 22 December 2026")
     && !seedHtml.includes("Today&rsquo;s drop"),

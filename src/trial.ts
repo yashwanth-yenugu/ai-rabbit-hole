@@ -37,11 +37,12 @@ const MAX_SPEC_BYTES = 6000;
 // generated demo keeps serving until regeneration lands.
 export const DEMO_PROMPT_VERSION = 4;
 
-// First trial: Yashwanth's own pick and verdict. The demo spec below
-// is the seed shown until the first AI generation lands in KV; the
-// first generation also targets unslop so the page rolls from seed
-// to AI-built demo without anyone deploying anything.
-export const SEED_TRIAL: Trial = {
+// First trial: Yashwanth's own pick and verdict. There is NO
+// hand-written demo, not even as a fallback (Yashwanth, 25 Dec
+// 2026): until Workers AI generates one, the trial section shows
+// the tool info with a plain "demo will appear here" state. The
+// first generation targets unslop.
+export const FIRST_TRIAL: Trial = {
   name: "heydamir/unslop",
   url: "https://github.com/heydamir/unslop",
   what: "A skill for coding agents that turns generic AI-looking UI into a designed interface.",
@@ -50,18 +51,6 @@ export const SEED_TRIAL: Trial = {
   generatedAt: "2026-12-22T00:00:00.000Z",
   seed: true,
   promptVersion: DEMO_PROMPT_VERSION,
-  demo: {
-    kind: "before-after",
-    instruction: "Drag the slider to reveal the redesign. Same content, designed instead of decorated.",
-    beforeKicker: "New and improved, apparently",
-    beforeTitle: "Supercharge Your Workflow Today!",
-    beforeBody: "Unlock the power of our revolutionary all-in-one platform and take your productivity to the next level with cutting-edge solutions.",
-    beforeCta: "Get Started Free",
-    afterKicker: "For small teams shipping weekly",
-    afterTitle: "Ship the work, skip the busywork.",
-    afterBody: "One place for tasks, docs and decisions — set up in minutes, no migration project required.",
-    afterCta: "Start free",
-  },
 };
 
 export function isStale(trial: Trial | null, now: Date): boolean {
@@ -240,7 +229,7 @@ export function validateVerdictWhy(raw: unknown): string {
 
 function buildPrompt(finds: Find[], previousName: string, firstRun: boolean, instructions = ""): string {
   const pool = firstRun
-    ? [{ title: SEED_TRIAL.name, hook: SEED_TRIAL.what, why: "First weekly trial.", url: SEED_TRIAL.url }]
+    ? [{ title: FIRST_TRIAL.name, hook: FIRST_TRIAL.what, why: "First weekly trial.", url: FIRST_TRIAL.url }]
     : finds.filter((f) => f.title !== previousName)
         .map((f) => ({ title: f.title, hook: f.hook, why: f.why, url: f.url }));
   return [
@@ -340,12 +329,12 @@ export async function generateTrial(deps: TrialDeps): Promise<Trial> {
   // First run, or regenerating the first trial under a newer prompt
   // version: still unslop, still Yashwanth's verdict.
   const firstRun = !previous || Boolean(previous.seed)
-    || (previous.name === SEED_TRIAL.name && (previous.promptVersion ?? 1) < DEMO_PROMPT_VERSION);
+    || (previous.name === FIRST_TRIAL.name && (previous.promptVersion ?? 1) < DEMO_PROMPT_VERSION);
   const finds = await deps.finds();
   // Pick before generating so we can fetch that tool's own
   // instructions first: featured find, else first non-repeat.
   const picked = firstRun
-    ? { title: SEED_TRIAL.name, url: SEED_TRIAL.url }
+    ? { title: FIRST_TRIAL.name, url: FIRST_TRIAL.url }
     : finds.find((f) => f.featured && f.title !== previous?.name)
       ?? finds.find((f) => f.title !== previous?.name);
   if (!picked) throw new Error("no find available for trial");
@@ -367,7 +356,7 @@ export async function generateTrial(deps: TrialDeps): Promise<Trial> {
         name: match.title,
         url: match.url,
         what: clean(parsed.what, 180),
-        verdict: firstRun ? SEED_TRIAL.verdict
+        verdict: firstRun ? FIRST_TRIAL.verdict
           : verdicts.includes(parsed.verdict as string) ? String(parsed.verdict) : "Try it",
         verdictBy: firstRun ? "yashwanth" : "workers-ai",
         verdictWhy: validateVerdictWhy(parsed.verdictWhy),
@@ -401,7 +390,7 @@ export async function readTrial(kv: Env["RABBIT_HOLE"]): Promise<Trial | null> {
     if (!raw) return null;
     const t = JSON.parse(raw) as Trial;
     // Re-validate on read: KV content is never trusted blindly.
-    t.demo = validateDemoSpec(t.demo, false);
+    if (t.demo) t.demo = validateDemoSpec(t.demo, false);
     return t.name && t.url ? t : null;
   } catch {
     return null;
@@ -410,12 +399,13 @@ export async function readTrial(kv: Env["RABBIT_HOLE"]): Promise<Trial | null> {
 
 export async function currentTrial(env: Env): Promise<Trial> {
   const trial = await readTrial(env.RABBIT_HOLE);
-  // Seed only when no AI-generated demo has ever landed. A stale
+  // Info-only state only when no AI-generated demo has ever landed.
+  // A stale
   // generated demo (older prompt version, or past its week) keeps
   // serving while regeneration is pending — Workers AI builds the
   // demo shown on this page, never a hand-written stand-in once a
   // generated one exists (Yashwanth, 25 Dec 2026).
-  if (!trial || trial.seed) return SEED_TRIAL;
+  if (!trial || trial.seed) return FIRST_TRIAL;
   return isStale(trial, new Date()) ? { ...trial, stale: true } : trial;
 }
 

@@ -41,7 +41,7 @@ app.get("/health", async (c) => {
     ok: true,
     worker: "futurevest-rabbit-hole",
     drop: drop.date,
-    trial: { name: trial.name, generatedAt: trial.generatedAt, seed: Boolean(trial.seed), demo: trial.demo.kind },
+    trial: { name: trial.name, generatedAt: trial.generatedAt, seed: Boolean(trial.seed), demo: trial.demo?.kind ?? null },
     finds: drop.finds.length,
     seed: Boolean(drop.seed),
     automation: {
