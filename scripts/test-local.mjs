@@ -364,7 +364,7 @@ import { page, installCommand } from "../src/render.ts";
   assertEq(html.includes('data-copy="npm install -g agentkit"'), "copy button carries exact install command");
   // Day 4: seed demo honestly labelled as an example (not passed off
   // as AI-generated), with its audience kicker rendered.
-  assertEq(html.includes("Example demo shown while this week's generated demo is prepared")
+  assertEq(html.includes("Hand-written example. Workers AI generates this week's demo")
     && html.includes("tool itself is not run"), "seed trial disclaimer is honest");
   assertEq(html.includes("For small teams shipping weekly"), "after kicker rendered from demo spec");
   assertEq(html.includes('querySelectorAll("[data-copy]")') && html.includes("Copied ✓"),
