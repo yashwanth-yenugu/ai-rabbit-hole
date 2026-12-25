@@ -33,8 +33,8 @@ const MAX_SPEC_BYTES = 6000;
 // just asked for in the prompt, after v3 published a thin After
 // ("Simplified Invoicing for Freelancers" / "Try Now"). Regeneration
 // still obeys the 4006 allocation guard, so a version bump cannot
-// burn neurons while the free allocation is exhausted; the seed
-// demo (honestly labelled) serves until generation lands.
+// burn neurons while the free allocation is exhausted; the stale
+// generated demo keeps serving until regeneration lands.
 export const DEMO_PROMPT_VERSION = 4;
 
 // First trial: Yashwanth's own pick and verdict. The demo spec below
@@ -103,13 +103,16 @@ const VAGUE_CTAS = new Set([
   "start today", "try it", "join now", "discover more",
 ]);
 
-export function validateDemoSpec(raw: unknown): DemoSpec {
+// quality=false is the read path: structural/safety checks only, so
+// a stale generated demo from an older prompt version still serves
+// while regeneration is pending. Quality gates apply at generation.
+export function validateDemoSpec(raw: unknown, quality = true): DemoSpec {
   if (JSON.stringify(raw ?? "").length > MAX_SPEC_BYTES) {
     throw new Error("demo spec oversized");
   }
   const d = raw as Record<string, unknown>;
   const instruction = clean(d?.instruction, 160);
-  if (words(instruction) > 18) throw new Error("demo instruction too long");
+  if (quality && words(instruction) > 18) throw new Error("demo instruction too long");
   switch (d?.kind) {
     case "before-after": {
       const spec = {
@@ -129,6 +132,7 @@ export function validateDemoSpec(raw: unknown): DemoSpec {
       // worked example. Reject self-describing labels and fragments
       // so generation retries instead of publishing a demo that
       // describes itself ("Generic UI" -> "Designed UI", v1 failure).
+      if (!quality) return spec;
       const banned = /generic ui|designed ui|original design|new design|transformed interface|default ai|improved design|ai-generated interface|before design|after design/i;
       const fields = [spec.beforeTitle, spec.beforeBody, spec.beforeCta, spec.afterTitle, spec.afterBody, spec.afterCta,
         spec.beforeKicker ?? "", spec.afterKicker ?? ""];
@@ -170,7 +174,7 @@ export function validateDemoSpec(raw: unknown): DemoSpec {
       const transforms = ["slugify", "word-count", "reverse-words", "title-case", "shout", "reading-time"];
       if (!transforms.includes(d.transform as string)) throw new Error("bad transform");
       const sample = clean(d.sample, 160);
-      if (words(sample) < 3 || /lorem ipsum/i.test(sample)) {
+      if (quality && (words(sample) < 3 || /lorem ipsum/i.test(sample))) {
         throw new Error("playground sample must be a real sentence");
       }
       return {
@@ -182,8 +186,8 @@ export function validateDemoSpec(raw: unknown): DemoSpec {
     }
     case "quiz": {
       const options = cleanList(d.options, 4, 90);
-      if (options.length < 3) throw new Error("quiz needs 3-4 options");
-      if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) {
+      if (quality && options.length < 3) throw new Error("quiz needs 3-4 options");
+      if (quality && new Set(options.map((o) => o.toLowerCase())).size !== options.length) {
         throw new Error("quiz options must be distinct");
       }
       const answer = Number(d.answerIndex);
@@ -191,7 +195,7 @@ export function validateDemoSpec(raw: unknown): DemoSpec {
         throw new Error("bad quiz answer");
       }
       const explanation = clean(d.explanation, 220);
-      if (words(explanation) < 6) throw new Error("quiz explanation too thin");
+      if (quality && words(explanation) < 6) throw new Error("quiz explanation too thin");
       return {
         kind: "quiz", instruction, question: clean(d.question, 180),
         options, answerIndex: answer, explanation,
@@ -199,16 +203,16 @@ export function validateDemoSpec(raw: unknown): DemoSpec {
     }
     case "stepper": {
       const steps = cleanList(d.steps, 6, 160);
-      if (steps.length < 3) throw new Error("stepper needs 3-6 steps");
-      if (new Set(steps.map((s) => s.toLowerCase())).size !== steps.length) {
+      if (quality && steps.length < 3) throw new Error("stepper needs 3-6 steps");
+      if (quality && new Set(steps.map((s) => s.toLowerCase())).size !== steps.length) {
         throw new Error("stepper steps must be distinct");
       }
       return { kind: "stepper", instruction, steps };
     }
     case "tiers": {
       const tiers = cleanList(d.tiers, 5, 120);
-      if (tiers.length < 3) throw new Error("tiers needs 3-5 levels");
-      if (new Set(tiers.map((t) => t.toLowerCase())).size !== tiers.length) {
+      if (quality && tiers.length < 3) throw new Error("tiers needs 3-5 levels");
+      if (quality && new Set(tiers.map((t) => t.toLowerCase())).size !== tiers.length) {
         throw new Error("tiers must be distinct");
       }
       return { kind: "tiers", instruction, sliderLabel: clean(d.sliderLabel, 60), tiers };
@@ -397,7 +401,7 @@ export async function readTrial(kv: Env["RABBIT_HOLE"]): Promise<Trial | null> {
     if (!raw) return null;
     const t = JSON.parse(raw) as Trial;
     // Re-validate on read: KV content is never trusted blindly.
-    t.demo = validateDemoSpec(t.demo);
+    t.demo = validateDemoSpec(t.demo, false);
     return t.name && t.url ? t : null;
   } catch {
     return null;
@@ -406,12 +410,13 @@ export async function readTrial(kv: Env["RABBIT_HOLE"]): Promise<Trial | null> {
 
 export async function currentTrial(env: Env): Promise<Trial> {
   const trial = await readTrial(env.RABBIT_HOLE);
-  if (!trial) return SEED_TRIAL;
-  // A demo generated under an older prompt version is known-bad
-  // content; serve the concrete seed until regeneration lands
-  // (triggered automatically by page load / cron via isStale).
-  if (!trial.seed && (trial.promptVersion ?? 1) < DEMO_PROMPT_VERSION) return SEED_TRIAL;
-  return trial;
+  // Seed only when no AI-generated demo has ever landed. A stale
+  // generated demo (older prompt version, or past its week) keeps
+  // serving while regeneration is pending — Workers AI builds the
+  // demo shown on this page, never a hand-written stand-in once a
+  // generated one exists (Yashwanth, 25 Dec 2026).
+  if (!trial || trial.seed) return SEED_TRIAL;
+  return isStale(trial, new Date()) ? { ...trial, stale: true } : trial;
 }
 
 // Self-healing: generate when missing/stale. A KV attempt timestamp

@@ -131,6 +131,9 @@ export interface Trial {
   model?: string;
   seed?: boolean;
   promptVersion?: number;
+  // Set on read when a generated demo is past its prompt version /
+  // week and regeneration is pending. It keeps serving meanwhile.
+  stale?: boolean;
   // Honesty label: whether generation followed the tool's own
   // published instructions (fetched README/SKILL.md) or only its
   // listing. The tool itself is never run by the Worker.

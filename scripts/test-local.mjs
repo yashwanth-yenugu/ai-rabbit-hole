@@ -90,7 +90,7 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
   assertEq(finds.length >= 8 && finds.length <= 18 && finds[0].featured, "validation filters invented finds");
 }
 // --- Weekly trial pipeline: generation, validation, staleness ---
-import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, SEED_TRIAL, readTrial, fetchToolInstructions } from "../src/trial.ts";
+import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, SEED_TRIAL, readTrial, currentTrial, fetchToolInstructions } from "../src/trial.ts";
 {
   // Malicious / oversized / malformed specs are rejected.
   const bad = [
@@ -112,6 +112,24 @@ import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, SEED_TRIA
   assertEq(isStale({ ...SEED_TRIAL, seed: false, generatedAt: "2026-12-01T00:00:00Z" }, new Date("2026-12-23T00:00:00Z")), "old trial stale");
   // Prompt-version bump makes a fresh-but-old-prompt demo stale.
   assertEq(isStale({ ...SEED_TRIAL, seed: false, promptVersion: 1, generatedAt: new Date().toISOString() }, new Date()), "old prompt-version trial stale");
+  // Serving: stale generated demo keeps serving (never seed once a
+  // generated demo exists); seed only when KV empty/seed-only. The
+  // stale spec below fails v4 quality gates but must still serve.
+  const staleDemo = { kind: "before-after", instruction: "Drag the slider.",
+    beforeTitle: "Unlock Revolutionary Invoicing", beforeBody: "Sup",
+    beforeCta: "Try Now", afterTitle: "Simplified Invoicing for Freelancers",
+    afterBody: "Thin.", afterCta: "Try Now" };
+  const staleTrial = { ...SEED_TRIAL, seed: false, promptVersion: 3,
+    generatedAt: "2026-12-23T16:51:59.123Z", demo: staleDemo };
+  const kvWith = (v) => ({ RABBIT_HOLE: { get: async () => v } });
+  const servedStale = await currentTrial(kvWith(JSON.stringify(staleTrial)));
+  assertEq(!servedStale.seed && servedStale.stale === true
+    && servedStale.demo.afterTitle === "Simplified Invoicing for Freelancers",
+    "stale v3 generated demo served, not seed");
+  const servedSeed = await currentTrial(kvWith(null));
+  assertEq(servedSeed.seed === true, "seed only when KV empty");
+  const servedSeedOnly = await currentTrial(kvWith(JSON.stringify(SEED_TRIAL)));
+  assertEq(servedSeedOnly.seed === true, "seed when KV holds only seed");
   // Self-describing demo copy is rejected (the v1 "Generic UI" failure).
   let bannedThrew = false;
   try { validateDemoSpec({ kind: "before-after", instruction: "Drag.", beforeTitle: "Generic UI", beforeBody: "default AI-generated interface for everyone everywhere today", beforeCta: "original design", afterTitle: "Designed UI", afterBody: "transformed interface with improved design for everyone", afterCta: "new design" }); } catch { bannedThrew = true; }
@@ -383,6 +401,11 @@ import { page, installCommand } from "../src/render.ts";
     "today's drop labelled Today's");
   const seedHtml = page({ isoDate: "2026-12-22", date: "22 December 2026", finds, seed: true },
     SEED_TRIAL, new Date("2026-12-25T05:00:00Z"));
+  const staleHtml = page({ isoDate: "2026-12-24", date: "24 December 2026", finds },
+    { ...SEED_TRIAL, seed: false, stale: true }, new Date("2026-12-25T05:00:00Z"));
+  assertEq(staleHtml.includes("A refreshed demo is prepared automatically")
+    && !staleHtml.includes("Hand-written example"),
+    "stale generated demo disclaimer, no hand-written label");
   assertEq(seedHtml.includes("<strong>Latest drop:</strong> 22 December 2026")
     && !seedHtml.includes("Today&rsquo;s drop"),
     "seed drop never labelled Today's");
