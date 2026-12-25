@@ -10,7 +10,8 @@
 // links, CTAs). Layout: daily finds take the stage; the weekly trial
 // (same all week) rides in a sticky sidebar — visible without
 // dominating, never buried at the bottom, no verdict jargon.
-import type { DemoSpec, Find, Trial } from "./types";
+import type { DemoSpec, Drop, Find, Trial } from "./types";
+import { istToday } from "./dates";
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -171,7 +172,18 @@ function trialSection(trial: Trial): string {
     </aside>`;
 }
 
-export function page(dropDate: string, finds: Find[], trial: Trial): string {
+export function page(drop: Drop, trial: Trial, now: Date = new Date()): string {
+  const dropDate = drop.date;
+  const finds = drop.finds;
+  // Date-label honesty: "today" only when the drop really is today's
+  // (Asia/Kolkata). A stale or seed drop is the latest, never today's.
+  const isToday = drop.isoDate === istToday(now);
+  const dropLabel = isToday ? "Today&rsquo;s drop" : "Latest drop";
+  const findsLabel = isToday ? "today&rsquo;s finds" : "the latest finds";
+  const findsHeading = isToday ? "Today&rsquo;s AI finds" : "Latest AI finds";
+  const publishedNote = isToday
+    ? "Auto-published this morning — no manual posting"
+    : "Auto-published every morning — no manual posting";
   const categories = [...new Set(finds.map((f) => f.category))];
   const countFor = (c: string) => finds.filter((f) => f.category === c).length;
   return `<!doctype html>
@@ -460,19 +472,19 @@ footer p { margin: 0; }
       <p class="lede">I build web products with JavaScript and TypeScript — Vue, Stencil and Angular on the front, Cloudflare Workers and AI agents behind them. This site is the proof: it gathers, curates and publishes a fresh drop of AI finds every morning, entirely on its own.</p>
       <div class="cta">
         <a class="btn primary" href="${LINKEDIN}" rel="noopener" target="_blank">Connect on LinkedIn</a>
-        <a class="btn" href="#finds">See today&rsquo;s finds</a>
+        <a class="btn" href="#finds">See ${findsLabel}</a>
       </div>
       <ul class="proof">
-        <li><span class="live">●</span> <strong>Today&rsquo;s drop:</strong> ${esc(dropDate)}</li>
+        <li><span class="live">●</span> <strong>${dropLabel}:</strong> ${esc(dropDate)}</li>
         <li><strong>${finds.length} finds</strong>, each linked to its source</li>
-        <li>Auto-published this morning — no manual posting</li>
+        <li>${publishedNote}</li>
       </ul>
     </section>
 
     <div class="layout">
     <section class="finds" id="finds">
       <div class="section-head">
-        <h2>Today&rsquo;s AI finds</h2>
+        <h2>${findsHeading}</h2>
         <p>New skills, plugins, dev tools and models worth a developer&rsquo;s time.</p>
       </div>
       <div class="filters" role="group" aria-label="Filter finds by category">

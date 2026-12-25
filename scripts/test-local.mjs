@@ -353,7 +353,8 @@ import { page, installCommand } from "../src/render.ts";
   const topped = backfillFinds(finds.slice(0, 6), cands);
   assertEq(topped.length === MIN_FINDS, "backfill still tops up to minimum with metadata present");
   // Render: badge, meta row with drop date, copy button.
-  const html = page("24 December 2026", finds, SEED_TRIAL);
+  const html = page({ isoDate: "2026-12-24", date: "24 December 2026", finds }, SEED_TRIAL,
+    new Date("2026-12-25T05:00:00Z")); // 10:30 IST on the 25th
   assertEq(html.includes('class="source-badge">github.com<'), "source badge rendered");
   assertEq(html.includes("★ 1.2k stars") && html.includes("TypeScript") && html.includes("MIT"),
     "stars/language/licence on card");
@@ -369,6 +370,22 @@ import { page, installCommand } from "../src/render.ts";
   assertEq(html.includes('querySelectorAll("[data-copy]")') && html.includes("Copied ✓"),
     "copy handler with visible feedback rendered");
   assertEq(!html.includes("curl evil.example"), "model-invented install never rendered");
+  // Date-label honesty: yesterday's drop is "Latest", never "Today's".
+  assertEq(html.includes("<strong>Latest drop:</strong> 24 December 2026")
+    && !html.includes("Today&rsquo;s drop") && !html.includes("Today&rsquo;s AI finds")
+    && html.includes("Latest AI finds") && html.includes("See the latest finds")
+    && !html.includes("Auto-published this morning"),
+    "stale drop labelled Latest, not Today's");
+  const todayHtml = page({ isoDate: "2026-12-25", date: "25 December 2026", finds }, SEED_TRIAL,
+    new Date("2026-12-25T05:00:00Z"));
+  assertEq(todayHtml.includes("<strong>Today&rsquo;s drop:</strong> 25 December 2026")
+    && todayHtml.includes("Today&rsquo;s AI finds"),
+    "today's drop labelled Today's");
+  const seedHtml = page({ isoDate: "2026-12-22", date: "22 December 2026", finds, seed: true },
+    SEED_TRIAL, new Date("2026-12-25T05:00:00Z"));
+  assertEq(seedHtml.includes("<strong>Latest drop:</strong> 22 December 2026")
+    && !seedHtml.includes("Today&rsquo;s drop"),
+    "seed drop never labelled Today's");
   // Legacy drops: install extracted from backticked tryThis only
   // when it plainly starts like an install command.
   assertEq(installCommand({ tryThis: "Run `pip install agentkit` to start." }) === "pip install agentkit",

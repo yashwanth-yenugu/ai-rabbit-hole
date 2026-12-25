@@ -56,7 +56,7 @@ app.get("/api/finds", async (c) => {
   const drop = await currentDrop(c.env);
   c.header("access-control-allow-origin", "*");
   c.header("cache-control", "public, max-age=3600");
-  return c.json({ drop: drop.date, finds: drop.finds });
+  return c.json({ drop: drop.date, isoDate: drop.isoDate, finds: drop.finds });
 });
 
 app.get("/", async (c) => {
@@ -68,7 +68,7 @@ app.get("/", async (c) => {
   c.header("cache-control", "public, max-age=300");
   c.header("x-content-type-options", "nosniff");
   c.header("referrer-policy", "strict-origin-when-cross-origin");
-  return c.html(page(drop.date, drop.finds, trial));
+  return c.html(page(drop, trial));
 });
 
 // Local-only curation dry run: proves today's gathering/selection/
