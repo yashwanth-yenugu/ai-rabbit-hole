@@ -70,8 +70,15 @@ JSON spec (one of five kinds: before-after slider, text playground,
 quiz, workflow stepper, tier slider). The spec is validated —
 plain text only, length-capped, no HTML/URLs — then stored in KV;
 the page renders it with trusted templates, so AI output is words,
-never code. A failed/invalid generation keeps the previous demo
-and logs `trial:status`. Page loads also trigger generation in the
+never code. Prompt v4 (roadmap Day 4) sharpens the before-after
+After pane: an audience kicker, a concrete detail (number or
+timeframe), zero buzzwords and a specific CTA, all enforced in
+validation so a thin generation retries on the fallback model
+instead of publishing; the demo is always labelled as generated
+by Workers AI following the tool's own published instructions,
+with the tool itself not run. A failed/invalid generation keeps
+the previous demo (or the honestly labelled seed example after a
+prompt-version bump) and logs `trial:status`. Page loads also trigger generation in the
 background when stale, gated by a KV attempt timestamp so it
 cannot loop. First trial was heydamir/unslop (Yashwanth's pick and
 verdict); later verdicts are labelled as the AI pipeline's.

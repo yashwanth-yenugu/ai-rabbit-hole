@@ -90,7 +90,7 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
   assertEq(finds.length >= 8 && finds.length <= 18 && finds[0].featured, "validation filters invented finds");
 }
 // --- Weekly trial pipeline: generation, validation, staleness ---
-import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchToolInstructions } from "../src/trial.ts";
+import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, SEED_TRIAL, readTrial, fetchToolInstructions } from "../src/trial.ts";
 {
   // Malicious / oversized / malformed specs are rejected.
   const bad = [
@@ -116,11 +116,36 @@ import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchT
   let bannedThrew = false;
   try { validateDemoSpec({ kind: "before-after", instruction: "Drag.", beforeTitle: "Generic UI", beforeBody: "default AI-generated interface for everyone everywhere today", beforeCta: "original design", afterTitle: "Designed UI", afterBody: "transformed interface with improved design for everyone", afterCta: "new design" }); } catch { bannedThrew = true; }
   assertEq(bannedThrew, "rejects self-describing demo copy");
+  // Day 4: sharper After pane enforced in validation. The exact
+  // thin copy v3 published live must now be rejected, as must a
+  // buzzword After, a vague CTA, and filler verdictWhy; the seed
+  // demo (served while v4 regenerates) must pass its own gates.
+  const rejects = (spec) => { try { validateDemoSpec(spec); return false; } catch { return true; } };
+  assertEq(rejects({ kind: "before-after", instruction: "Drag the slider to see the transformation of the landing page hero for InvoicePro, an invoicing tool for freelancers", beforeTitle: "Unlock Revolutionary Invoicing", beforeBody: "Supercharge your workflow with cutting-edge technology", beforeCta: "Get Started", afterTitle: "Simplified Invoicing for Freelancers", afterBody: "Create and send invoices in minutes with automated tracking", afterCta: "Try Now" }),
+    "rejects the thin v3 After pane that shipped live");
+  const sharp = { kind: "before-after", instruction: "Drag the slider to compare both heroes.", beforeKicker: "New and improved, apparently", beforeTitle: "Supercharge Your Invoicing Today!", beforeBody: "Unlock the revolutionary all-in-one platform that takes your billing to the next level, seamlessly.", beforeCta: "Get Started Free", afterKicker: "For freelancers who bill monthly", afterTitle: "Send the invoice, get paid Friday.", afterBody: "Draft, send and track one invoice in two minutes, with a reminder before it is due.", afterCta: "Send your first invoice" };
+  assertEq(!rejects(sharp), "accepts a sharp After pane with audience kicker and concrete detail");
+  assertEq(rejects({ ...sharp, afterBody: "Our powerful, seamless platform helps every freelancer send invoices and track payments with total confidence every single month." }),
+    "rejects buzzwords in the After pane");
+  assertEq(rejects({ ...sharp, afterCta: "Try Now" }), "rejects a vague After CTA");
+  assertEq(rejects({ ...sharp, afterBody: "Draft, send and track invoices for clients, with reminders, records and reports kept together in one calm place." }),
+    "rejects an After body with no concrete detail");
+  assertEq(rejects({ ...sharp, afterKicker: "Billing, but better" }), "rejects an After kicker that names no audience");
+  assertEq(!rejects(SEED_TRIAL.demo), "seed demo passes the v4 gates it serves under");
+  const verdictRejects = (v) => { try { validateVerdictWhy(v); return false; } catch { return true; } };
+  assertEq(verdictRejects("It helps to create a deliberate and crafted design for a product's UI"),
+    "rejects filler verdictWhy (the v3 live line)");
+  assertEq(!verdictRejects("Drag the slider and the redesign explains itself in seconds."),
+    "accepts a concrete verdictWhy sentence");
+  assertEq(rejects({ kind: "quiz", instruction: "Pick one.", question: "What does it do?", options: ["A", "A", "B"], answerIndex: 0, explanation: "Because the tool transforms the input directly for you." }),
+    "rejects duplicate quiz options");
+  assertEq(rejects({ kind: "stepper", instruction: "Click through.", steps: ["Install the tool", "Install the tool", "Run it"] }),
+    "rejects duplicate stepper steps");
 
   // Generation with fake AI + KV: first run targets unslop, stores spec.
   const kvMap = new Map();
   const fakeKv = { get: async (k) => kvMap.get(k) ?? null, put: async (k, v) => kvMap.set(k, v) };
-  const fakeAi = { run: async () => ({ response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag it and see.", demo: { kind: "before-after", instruction: "Drag the slider.", beforeTitle: "Supercharge Your Workflow Today!", beforeBody: "Unlock the revolutionary all-in-one platform that takes your productivity to the next level, seamlessly.", beforeCta: "Get Started Free", afterTitle: "Ship the work, skip the busywork.", afterBody: "Tasks, docs and decisions in one place for small teams — set up in minutes, no migration required.", afterCta: "Start free" } } }) };
+  const fakeAi = { run: async () => ({ response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag the slider and the redesign explains itself in seconds.", demo: { kind: "before-after", instruction: "Drag the slider.", beforeTitle: "Supercharge Your Workflow Today!", beforeBody: "Unlock the revolutionary all-in-one platform that takes your productivity to the next level, seamlessly.", beforeCta: "Get Started Free", afterTitle: "Ship the work, skip the busywork.", afterBody: "Tasks, docs and decisions in one place for small teams — set up in minutes, no migration required.", afterCta: "Start free" } } }) };
   let promptSeen = "";
   const fakeAi2 = { run: async (_m, input) => { promptSeen = input.messages[0].content; return fakeAi.run(); } };
   const fakeFetcher = async (url) => url.includes("SKILL.md")
@@ -128,6 +153,9 @@ import { generateTrial, validateDemoSpec, isStale, SEED_TRIAL, readTrial, fetchT
     : { ok: false, text: async () => "" };
   const trial = await generateTrial({ ai: fakeAi2, kv: fakeKv, finds: async () => [], fetcher: fakeFetcher });
   assertEq(promptSeen.includes("tool's OWN published instructions") && promptSeen.includes("purple gradients"), "generation prompt includes fetched tool instructions");
+  assertEq(promptSeen.includes("afterKicker names the audience") && promptSeen.includes("never Try Now")
+    && promptSeen.includes("not a claim about the trial tool"),
+    "v4 prompt demands sharper After pane (kicker, concrete detail, specific CTA)");
   assertEq(trial.instructionsSource === "tool-instructions", "trial labelled as following tool instructions");
   assertEq((await fetchToolInstructions("https://github.com/x/y", async () => { throw new Error("down"); })) === "", "instruction fetch failure falls back empty");
   assertEq(trial.name === "heydamir/unslop" && trial.verdictBy === "yashwanth", "first trial is unslop with his verdict");
@@ -333,6 +361,11 @@ import { page, installCommand } from "../src/render.ts";
     "likes/downloads/licence on model card");
   assertEq(html.includes("24 December 2026"), "drop date on card");
   assertEq(html.includes('data-copy="npm install -g agentkit"'), "copy button carries exact install command");
+  // Day 4: seed demo honestly labelled as an example (not passed off
+  // as AI-generated), with its audience kicker rendered.
+  assertEq(html.includes("Example demo shown while this week's generated demo is prepared")
+    && html.includes("tool itself is not run"), "seed trial disclaimer is honest");
+  assertEq(html.includes("For small teams shipping weekly"), "after kicker rendered from demo spec");
   assertEq(html.includes('querySelectorAll("[data-copy]")') && html.includes("Copied ✓"),
     "copy handler with visible feedback rendered");
   assertEq(!html.includes("curl evil.example"), "model-invented install never rendered");
@@ -522,7 +555,7 @@ const env = {
       // Echo back a valid drop built from the first candidates in the prompt
       const prompt = input.messages[0].content;
       if (prompt.includes("weekly trial demo")) {
-        return { response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag the slider and judge.", demo: { kind: "before-after", instruction: "Drag the slider to reveal the redesign.", beforeTitle: "Supercharge Your Workflow!", beforeBody: "Unlock the revolutionary all-in-one platform that takes your productivity to the next level, seamlessly.", beforeCta: "Get Started Free", afterTitle: "Ship the work, skip the busywork.", afterBody: "Tasks, docs and decisions in one place for small teams — set up in minutes, no migration required.", afterCta: "Start free" } } };
+        return { response: { name: "heydamir/unslop", what: "Turns AI-looking UI into designed UI.", verdict: "Keep", verdictWhy: "Drag the slider and judge the redesign against the slop yourself.", demo: { kind: "before-after", instruction: "Drag the slider to reveal the redesign.", beforeTitle: "Supercharge Your Workflow!", beforeBody: "Unlock the revolutionary all-in-one platform that takes your productivity to the next level, seamlessly.", beforeCta: "Get Started Free", afterTitle: "Ship the work, skip the busywork.", afterBody: "Tasks, docs and decisions in one place for small teams — set up in minutes, no migration required.", afterCta: "Start free" } } };
       }
       if (prompt.includes("You are the editor reviewing")) {
         return { response: { verdict: "Clean, balanced drop.", issues: [], dropIssues: [] } };
