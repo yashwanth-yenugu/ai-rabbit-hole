@@ -86,8 +86,23 @@ background when stale, gated by a KV attempt timestamp so it
 cannot loop. First trial was heydamir/unslop (Yashwanth's pick and
 verdict); later verdicts are labelled as the AI pipeline's.
 
-Routes: `/` (page), `/api/finds` (JSON), `/health` (JSON),
-www -> apex 301.
+**Daily archive (roadmap Day 5).** Every publish writes both
+`drop:latest` and the dated `drop:YYYY-MM-DD`, so each day's drop
+stays reachable at its permalink `/drops/YYYY-MM-DD`, indexed
+newest-first at `/drops` with older/newer navigation between days.
+Summaries for the index (date, find count, Start-here pick) are
+cached in `drops:index`, maintained on publish and reconciled
+against the dated keys on read — drops published before the
+archive existed backfill themselves, and a manually restored
+`drop:latest` still resolves at its permalink. A day with no drop
+(morning run failed, previous drop stayed up) 404s with that
+explanation; permalinks cache for a day since a past drop never
+changes. The seed fallback is not a published drop and is not
+archived.
+
+Routes: `/` (page), `/drops` (archive index),
+`/drops/YYYY-MM-DD` (drop permalink), `/api/finds` (JSON),
+`/health` (JSON), www -> apex 301.
 
 ## Workers AI neuron budget (free allocation, no paid plan)
 
@@ -162,10 +177,12 @@ src/refresh.ts   refresh module: gathering policy, idempotency, status;
 src/sources.ts   candidate source adapters (GitHub, HN, HF, DEV)
 src/curator.ts   Workers AI curator adapter (prompt, fallback, validation)
 src/budget.ts    neuron rates/caps, allocation-exhausted (4006) guard
-src/store.ts     KV drop-store adapter (owns key naming) + seed fallback
+src/store.ts     KV drop-store adapter (owns key naming, archive
+                 index cache/reconcile) + seed fallback
 src/dates.ts     IST date helpers
-src/render.ts    server-rendered public page (hero, filterable
-                 find cards, trial demo templates, how-it-works)
+src/render.ts    server-rendered public pages (home hero, archive
+                 index, drop permalinks) sharing one shell, filterable
+                 find cards, trial demo templates, how-it-works
 src/trial.ts     weekly trial: AI demo-spec generation, validation,
                  KV storage, staleness/self-healing trigger
 src/seed.ts      fallback seed drop

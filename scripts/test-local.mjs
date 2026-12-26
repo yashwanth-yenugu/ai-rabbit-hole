@@ -580,6 +580,168 @@ import {
     "trial generation skipped while allocation exhausted");
 }
 
+
+// --- Day 5: daily archive & permalinks ---
+import { kvStore } from "../src/store.ts";
+import { archivePage, dropPage, notFoundPage } from "../src/render.ts";
+{
+  const mkDrop = (iso, date, featured) => ({
+    isoDate: iso, date,
+    finds: [
+      { category: "Dev tool", featured: true, title: featured, hook: "h", why: "w",
+        tryThis: "Run it.", source: "github.com", url: "https://example.com/" + iso,
+        install: "npm install " + iso },
+      { category: "Read", title: "Read " + iso, hook: "h", why: "w", tryThis: "Read it.",
+        source: "dev.to", url: "https://example.com/read-" + iso },
+    ],
+  });
+  // Fake KV with paginated list (2 keys per page) so the archive's
+  // cursor loop is exercised, not assumed.
+  const fakeKv = (map) => ({
+    get: async (k) => map.get(k) ?? null,
+    put: async (k, v) => { map.set(k, v); },
+    list: async ({ prefix, cursor }) => {
+      const keys = [...map.keys()].filter((k) => k.startsWith(prefix)).sort();
+      const start = cursor ? Number(cursor) : 0;
+      const slice = keys.slice(start, start + 2);
+      const done = start + 2 >= keys.length;
+      return { keys: slice.map((name) => ({ name })), list_complete: done,
+        cursor: done ? "" : String(start + 2) };
+    },
+  });
+
+  // Backfill: drops published before the archive existed (dated
+  // keys, no index) appear newest-first and the index is cached.
+  const map = new Map();
+  for (const [iso, date] of [["2026-12-23", "23 December 2026"],
+      ["2026-12-24", "24 December 2026"], ["2026-12-25", "25 December 2026"]]) {
+    map.set("drop:" + iso, JSON.stringify(mkDrop(iso, date, "Pick " + iso)));
+  }
+  map.set("drop:latest", map.get("drop:2026-12-25"));
+  const store = kvStore(fakeKv(map));
+  const archive = await store.archive();
+  assertEq(archive.map((s) => s.isoDate).join() === "2026-12-25,2026-12-24,2026-12-23",
+    "archive backfills dated drops newest-first across list pages");
+  assertEq(archive[0].finds === 2 && archive[0].featured === "Pick 2026-12-25",
+    "archive summary carries find count and Start-here pick");
+  assertEq(map.has("drops:index"), "archive index cached in KV after backfill");
+  // Cache is trusted while the day set matches…
+  map.set("drop:2026-12-25", JSON.stringify(mkDrop("2026-12-25", "25 December 2026", "Edited pick")));
+  assertEq((await store.archive())[0].featured === "Pick 2026-12-25",
+    "cached index served while KV day set is unchanged");
+  // …but a manually restored dated drop reconciles immediately.
+  map.set("drop:2026-12-26", JSON.stringify(mkDrop("2026-12-26", "26 December 2026", "Pick 2026-12-26")));
+  const reconciled = await store.archive();
+  assertEq(reconciled[0].isoDate === "2026-12-26" && reconciled.length === 4,
+    "archive reconciles when a dated drop appears outside publish");
+  assertEq(reconciled[1].featured === "Edited pick",
+    "reconcile rebuilds summaries from the drops themselves");
+
+  // Publish maintains the index, including backfilling older days
+  // when the first publish after Day 5 finds no cache.
+  const map2 = new Map([["drop:2026-12-20",
+    JSON.stringify(mkDrop("2026-12-20", "20 December 2026", "Old pick"))]]);
+  const store2 = kvStore(fakeKv(map2));
+  await store2.publish(mkDrop("2026-12-21", "21 December 2026", "New pick"));
+  assertEq((await store2.archive()).map((s) => s.isoDate).join() === "2026-12-21,2026-12-20",
+    "publish backfills archive index from pre-existing dated drops");
+  await store2.publish(mkDrop("2026-12-22", "22 December 2026", "Newer pick"));
+  assertEq((await store2.archive())[0].featured === "Newer pick",
+    "publish prepends its summary to the cached index");
+  const byDate = await store2.byDate("2026-12-20");
+  assertEq(byDate && byDate.finds[0].title === "Old pick", "byDate serves a past drop");
+
+  // Latest-only restore (no dated key): still archived, still
+  // reachable at its permalink. Yesterday-stays-live is untouched:
+  // latest() keeps serving it on the home page.
+  const map3 = new Map([["drop:latest",
+    JSON.stringify(mkDrop("2026-12-24", "24 December 2026", "Restored pick"))]]);
+  const store3 = kvStore(fakeKv(map3));
+  assertEq((await store3.archive()).map((s) => s.isoDate).join() === "2026-12-24",
+    "latest-only drop appears in archive");
+  assertEq((await store3.byDate("2026-12-24")).finds[0].title === "Restored pick",
+    "latest-only drop resolves at its permalink");
+  assertEq(await store3.byDate("2026-12-23") === null, "day with no drop is absent");
+  // Malformed dates never reach KV keys.
+  for (const bad of ["2026-02-30", "latest", "2026-12-24/extra", "24-12-2026", ""]) {
+    assertEq(await store3.byDate(bad) === null, "byDate rejects " + JSON.stringify(bad));
+  }
+  // Corrupt dated entry: excluded from archive, 404 at permalink,
+  // never served.
+  const map4 = new Map([
+    ["drop:2026-12-24", "{not json"],
+    ["drop:2026-12-25", JSON.stringify(mkDrop("2026-12-25", "25 December 2026", "Good pick"))],
+    ["drop:latest", JSON.stringify(mkDrop("2026-12-25", "25 December 2026", "Good pick"))],
+  ]);
+  const store4 = kvStore(fakeKv(map4));
+  assertEq((await store4.archive()).map((s) => s.isoDate).join() === "2026-12-25",
+    "corrupt dated drop excluded from archive");
+  assertEq(await store4.byDate("2026-12-24") === null, "corrupt dated drop not served");
+
+  // Rendering: index rows, badges, escaping, empty state.
+  const summaries = [
+    { isoDate: "2026-12-26", date: "26 December 2026", finds: 10, featured: "acme/<script>kit" },
+    { isoDate: "2026-12-24", date: "24 December 2026", finds: 12, featured: "Old pick" },
+  ];
+  const indexHtml = archivePage(summaries, new Date("2026-12-26T05:00:00Z")); // 10:30 IST
+  assertEq(indexHtml.includes('href="/drops/2026-12-26"') && indexHtml.includes('href="/drops/2026-12-24"'),
+    "archive rows link to permalinks");
+  assertEq(indexHtml.indexOf("/drops/2026-12-26") < indexHtml.indexOf("/drops/2026-12-24"),
+    "archive rows newest first");
+  assertEq(indexHtml.includes('<span class="badge">Today</span>') && indexHtml.includes("10 finds"),
+    "today's row badged Today with find count");
+  assertEq(!indexHtml.includes("<script>kit") && indexHtml.includes("&lt;script&gt;kit"),
+    "featured title escaped in archive row");
+  const staleIndex = archivePage(summaries, new Date("2026-12-28T05:00:00Z"));
+  assertEq(staleIndex.includes('<span class="badge">Latest</span>')
+    && !staleIndex.includes(">Today</span>"),
+    "newest row badged Latest, never Today, when stale");
+  assertEq(archivePage([], new Date()).includes("No drops in the archive yet"),
+    "empty archive states itself plainly");
+
+  // Permalink: older/newer navigation, canonical, same cards and
+  // filter as home, no hero/trial duplication.
+  const dropHtml = dropPage(mkDrop("2026-12-24", "24 December 2026", "Pick 2026-12-24"), {
+    older: { isoDate: "2026-12-23", date: "23 December 2026", finds: 9 },
+    newer: summaries[0], isLatest: false,
+  }, new Date("2026-12-26T05:00:00Z"));
+  assertEq(dropHtml.includes('<link rel="canonical" href="https://futurevest.online/drops/2026-12-24">'),
+    "permalink canonical URL");
+  assertEq(dropHtml.includes('href="/drops/2026-12-26" rel="next"')
+    && dropHtml.includes("Newer drop: 26 December 2026"),
+    "newer navigation labelled with its date");
+  assertEq(dropHtml.includes('href="/drops/2026-12-23" rel="prev"')
+    && dropHtml.includes("Older drop: 23 December 2026")
+    && dropHtml.includes('href="/drops">All past drops</a>'),
+    "older navigation and archive index reachable from permalink");
+  assertEq(dropHtml.includes("From the archive") && dropHtml.includes('data-filter="All"')
+    && dropHtml.includes('data-copy="npm install 2026-12-24"'),
+    "permalink reuses filterable cards with copy buttons");
+  assertEq(!dropHtml.includes('id="trial"') && !dropHtml.includes("<h1>Yashwanth Reddy</h1>"),
+    "permalink does not duplicate hero or trial");
+  const oldestHtml = dropPage(mkDrop("2026-12-23", "23 December 2026", "First pick"), {
+    newer: summaries[1], isLatest: false,
+  }, new Date("2026-12-26T05:00:00Z"));
+  assertEq(!oldestHtml.includes('rel="prev"') && oldestHtml.includes('rel="next"'),
+    "oldest drop has newer link only, no dead older link");
+  assertEq(notFoundPage("No drop was published on 2026-01-01.")
+    .includes('href="/drops">Browse past drops</a>'),
+    "404 page offers archive and latest");
+
+  // Home page links into the archive; the seed fallback (not a
+  // published drop) gets no permalink.
+  const homeHtml = page(mkDrop("2026-12-26", "26 December 2026", "Pick"), FIRST_TRIAL,
+    new Date("2026-12-26T05:00:00Z"));
+  assertEq(homeHtml.includes('href="/drops">Browse past drops</a>')
+    && homeHtml.includes('href="/drops/2026-12-26">Permalink to this drop</a>'),
+    "home links to archive and its own permalink");
+  const seedHome = page({ ...mkDrop("2026-12-22", "22 December 2026", "Seed pick"), seed: true },
+    FIRST_TRIAL, new Date("2026-12-26T05:00:00Z"));
+  assertEq(seedHome.includes('href="/drops">Browse past drops</a>')
+    && !seedHome.includes("Permalink to this drop"),
+    "seed fallback has archive link but no permalink");
+}
+
 console.log("INTERFACE TESTS PASSED");
 
 
@@ -589,6 +751,11 @@ const env = {
   RABBIT_HOLE: {
     get: async (k) => kv.get(k) ?? null,
     put: async (k, v) => { kv.set(k, v); },
+    list: async ({ prefix }) => ({
+      keys: [...kv.keys()].filter((k) => k.startsWith(prefix)).sort()
+        .map((name) => ({ name })),
+      list_complete: true, cursor: "",
+    }),
   },
   AI: {
     run: async (model, input) => {
@@ -648,6 +815,35 @@ const www = await worker.fetch(new Request("https://www.futurevest.online/api/fi
 assert(www.status === 301 && www.headers.get("location") === "https://futurevest.online/api/finds?x=1", "www -> apex 301");
 const missing = await worker.fetch(new Request("https://futurevest.online/nope"), env);
 assert(missing.status === 404, "unknown path 404");
+// Archive routes against the drop the scheduled run just published.
+assert(html.includes('href="/drops">Browse past drops</a>')
+  && html.includes(`href="/drops/${drop.isoDate}">Permalink to this drop</a>`),
+  "home links to archive and permalink");
+const archiveRes = await worker.fetch(new Request("https://futurevest.online/drops"), env);
+const archiveHtml = await archiveRes.text();
+assert(archiveRes.status === 200 && archiveHtml.includes(`href="/drops/${drop.isoDate}"`)
+  && archiveHtml.includes(drop.date), "archive index lists the published drop");
+const permalinkRes = await worker.fetch(
+  new Request(`https://futurevest.online/drops/${drop.isoDate}`), env);
+const permalinkHtml = await permalinkRes.text();
+assert(permalinkRes.status === 200 && permalinkHtml.includes(drop.finds[0].title)
+  && permalinkHtml.includes('href="/drops">All past drops</a>'),
+  "permalink serves the drop with archive navigation");
+assert(permalinkRes.headers.get("cache-control") === "public, max-age=86400",
+  "permalink caches for a day (past drops never change)");
+const noDrop = await worker.fetch(new Request("https://futurevest.online/drops/2026-01-01"), env);
+assert(noDrop.status === 404 && (await noDrop.text()).includes("No drop was published on 2026-01-01"),
+  "unpublished date 404s with explanation");
+const badDate = await worker.fetch(new Request("https://futurevest.online/drops/not-a-date"), env);
+assert(badDate.status === 404, "malformed drop date 404s");
+const kvDown = await worker.fetch(new Request("https://futurevest.online/drops/2026-12-24"),
+  { ...env, RABBIT_HOLE: { get: async () => { throw new Error("kv down"); },
+    put: async () => {}, list: async () => { throw new Error("kv down"); } } });
+assert(kvDown.status === 500 && (await kvDown.text()).includes("Something went wrong"),
+  "KV failure is an honest 500, not a fake 404");
+const slash = await worker.fetch(new Request("https://futurevest.online/drops/"), env);
+assert(slash.status === 301 && slash.headers.get("location") === "/drops",
+  "trailing slash redirects to canonical archive");
 // Preview dry run is local-only: 404 without the .dev.vars flag
 // (production shape), and with the flag it curates without publishing.
 const previewBody = JSON.stringify({ candidates: fakeCandidates(15), excludeUrls: [], isoDate: "2026-12-25" });

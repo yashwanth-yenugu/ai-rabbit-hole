@@ -10,7 +10,7 @@
 // links, CTAs). Layout: daily finds take the stage; the weekly trial
 // (same all week) rides in a sticky sidebar — visible without
 // dominating, never buried at the bottom, no verdict jargon.
-import type { DemoSpec, Drop, Find, Trial } from "./types";
+import type { DemoSpec, Drop, DropSummary, Find, Trial } from "./types";
 import { istToday } from "./dates";
 
 const ESCAPES: Record<string, string> = {
@@ -174,42 +174,11 @@ function trialSection(trial: Trial): string {
     </aside>`;
 }
 
-export function page(drop: Drop, trial: Trial, now: Date = new Date()): string {
-  const dropDate = drop.date;
-  const finds = drop.finds;
-  // Date-label honesty: "today" only when the drop really is today's
-  // (Asia/Kolkata). A stale or seed drop is the latest, never today's.
-  const isToday = drop.isoDate === istToday(now);
-  const dropLabel = isToday ? "Today&rsquo;s drop" : "Latest drop";
-  const findsLabel = isToday ? "today&rsquo;s finds" : "the latest finds";
-  const findsHeading = isToday ? "Today&rsquo;s AI finds" : "Latest AI finds";
-  const publishedNote = isToday
-    ? "Auto-published this morning — no manual posting"
-    : "Auto-published every morning — no manual posting";
-  const categories = [...new Set(finds.map((f) => f.category))];
-  const countFor = (c: string) => finds.filter((f) => f.category === c).length;
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Yashwanth Reddy — Principal Consultant &amp; Full-Stack Developer | Future Vest</title>
-<meta name="description" content="Yashwanth Reddy, Principal Consultant and full-stack developer in Hyderabad. Future Vest is his public lab: The AI Rabbit Hole, a daily drop of new AI skills, plugins, dev tools and models, gathered, curated and published automatically every morning by a Cloudflare Worker he built.">
-<meta name="author" content="Yashwanth Reddy">
-<meta property="og:title" content="Yashwanth Reddy — Future Vest">
-<meta property="og:description" content="Principal Consultant and full-stack developer, Hyderabad. Daily AI finds, auto-published every morning by a Cloudflare Worker.">
-<meta property="og:type" content="website">
-<meta property="og:url" content="https://futurevest.online/">
-<link rel="canonical" href="https://futurevest.online/">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='32' y='44' font-family='sans-serif' font-size='36' font-weight='700' fill='white' text-anchor='middle'%3EF%3C/text%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<script type="application/ld+json">
-{"@context":"https://schema.org","@type":"Person","name":"Yashwanth Reddy","jobTitle":"Principal Consultant, Full-Stack Developer","worksFor":{"@type":"Organization","name":"Abjayon"},"address":{"@type":"PostalAddress","addressLocality":"Hyderabad","addressCountry":"IN"},"url":"https://futurevest.online/","email":"${EMAIL}","sameAs":["${LINKEDIN}","${GITHUB}"],"knowsAbout":["JavaScript","TypeScript","Vue.js","Stencil.js","Angular","Cloudflare Workers","AI agents"]}
-</script>
-
-<style>
+// Shared stylesheet and client script: home, archive index and
+// drop permalinks render from the same shell, so a card behaves
+// identically wherever it is reached from. The script guards
+// every demo element, so it is inert on pages without a trial.
+const STYLES = `
 :root {
   --bg: #f8fafc; --surface: #ffffff; --surface-soft: #f1f5f9;
   --ink: #0f172a; --body: #334155; --muted: #64748b;
@@ -449,95 +418,59 @@ footer p { margin: 0; }
   nav.links a { padding: 8px 7px; font-size: 14px; }
   .wordmark { font-size: 16px; }
 }
+/* Archive index and drop permalinks (Day 5). Same cards, same
+   shell; the archive adds one scannable row per published day and
+   older/newer navigation between permalinks. */
+.archive-link { margin: 10px 0 0; font-size: 15px; font-weight: 500; }
+.archive-link a { text-decoration: none; }
+.archive-link a:hover { text-decoration: underline; text-underline-offset: 3px; }
+nav.links a[aria-current="page"] { background: var(--surface-soft); color: var(--ink); font-weight: 600; }
+.page-head { padding: 34px 0 8px; max-width: 860px; }
+.page-head h1 { font-size: clamp(30px, 4.5vw, 40px); line-height: 1.1; letter-spacing: -0.025em; color: var(--ink); margin: 0 0 10px; font-weight: 800; }
+.page-head .lede { font-size: 17px; margin: 0 0 18px; }
+.page-main { padding-bottom: 56px; }
+.archive-list { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 12px; max-width: 860px; }
+.archive-row {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 8px 20px; flex-wrap: wrap; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 18px 22px; text-decoration: none;
+}
+.archive-row:hover { border-color: var(--muted); }
+.archive-row .when { font-size: 18px; font-weight: 700; color: var(--ink); letter-spacing: -0.01em; }
+.archive-row .when .badge { margin-left: 8px; vertical-align: 2px; }
+.archive-row .what { color: var(--muted); font-size: 15px; min-width: 0; overflow-wrap: break-word; }
+.archive-row .what strong { color: var(--body); font-weight: 600; }
+.empty-state {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 22px; max-width: 860px; margin-top: 18px;
+}
+.empty-state p { margin: 0; }
+.drop-nav {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin: 6px 0 22px;
+}
+.drop-nav a {
+  display: inline-flex; align-items: center; min-height: 44px;
+  padding: 0 16px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); font-weight: 600;
+  font-size: 15px; text-decoration: none;
+}
+.drop-nav a:hover { border-color: var(--muted); }
+.drop-nav .spacer { flex: 1; }
+@media (max-width: 600px) {
+  .page-head { padding: 22px 0 4px; }
+  .page-head .lede { font-size: 15px; line-height: 1.5; }
+  .archive-row { padding: 16px 18px; }
+  .drop-nav a { padding: 0 13px; font-size: 14px; }
+}
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
 }
-</style>
-</head>
-<body>
-<header>
-  <div class="wrap header-inner">
-    <a class="wordmark" href="/"><span class="mark" aria-hidden="true">F</span>Future Vest</a>
-    <nav class="links" aria-label="Contact">
-      <a href="${LINKEDIN}" rel="noopener" target="_blank">LinkedIn</a>
-      <a href="${GITHUB}" rel="noopener" target="_blank">GitHub</a>
-      <a href="mailto:${EMAIL}"><span class="email-full">${EMAIL}</span><span class="email-short">Email</span></a>
-    </nav>
-  </div>
-</header>
+`;
 
-<main>
-  <div class="wrap">
-    <section class="hero">
-      <h1>Yashwanth Reddy</h1>
-      <p class="role">Principal Consultant &amp; Full-Stack Developer, Hyderabad</p>
-      <p class="lede">I build web products with JavaScript and TypeScript — Vue, Stencil and Angular on the front, Cloudflare Workers and AI agents behind them. This site is the proof: it gathers, curates and publishes a fresh drop of AI finds every morning, entirely on its own.</p>
-      <div class="cta">
-        <a class="btn primary" href="${LINKEDIN}" rel="noopener" target="_blank">Connect on LinkedIn</a>
-        <a class="btn" href="#finds">See ${findsLabel}</a>
-      </div>
-      <ul class="proof">
-        <li><span class="live">●</span> <strong>${dropLabel}:</strong> ${esc(dropDate)}</li>
-        <li><strong>${finds.length} finds</strong>, each linked to its source</li>
-        <li>${publishedNote}</li>
-      </ul>
-    </section>
-
-    <div class="layout">
-    <section class="finds" id="finds">
-      <div class="section-head">
-        <h2>${findsHeading}</h2>
-        <p>New skills, plugins, dev tools and models worth a developer&rsquo;s time.</p>
-      </div>
-      <div class="filters" role="group" aria-label="Filter finds by category">
-        <button type="button" data-filter="All" aria-pressed="true">All <span class="count">${finds.length}</span></button>
-        ${categories.map((c) => `<button type="button" data-filter="${esc(c)}" aria-pressed="false">${dot(c)}${esc(c)} <span class="count">${countFor(c)}</span></button>`).join("\n        ")}
-      </div>
-      <div class="grid">
-        ${finds.map((f) => card(f, dropDate)).join("\n        ")}
-      </div>
-      <p class="showing" id="showing" aria-live="polite">Showing all ${finds.length} finds.</p>
-    </section>
-    ${trialSection(trial)}
-    </div>
-  </div>
-
-  <section class="how">
-    <div class="wrap">
-      <h2>How this site works</h2>
-      <p class="intro">No CMS, no manual posting, no one pressing publish. A scheduled Cloudflare Worker does the whole run every morning — a personal engineering experiment running in public, where you can inspect the output and the code behind it.</p>
-      <div class="steps">
-        <div class="step">
-          <span class="num" aria-hidden="true">1</span>
-          <h3>Gather</h3>
-          <p>A cron trigger collects fresh candidates from GitHub, Hacker News, Hugging Face and DEV — new agent skills, plugins, dev tools and models.</p>
-        </div>
-        <div class="step">
-          <span class="num" aria-hidden="true">2</span>
-          <h3>Curate</h3>
-          <p>Workers AI picks the finds worth your time and writes the summaries. Every published link is validated against the gathered candidates, so nothing is invented.</p>
-        </div>
-        <div class="step">
-          <span class="num" aria-hidden="true">3</span>
-          <h3>Publish</h3>
-          <p>The drop is stored in KV and served from the edge. If a run ever fails, yesterday&rsquo;s drop stays up — the page never goes blank.</p>
-        </div>
-      </div>
-      <ul class="tech">
-        <li>TypeScript</li><li>Hono</li><li>Cloudflare Workers</li><li>Workers AI</li>
-        <li>KV</li><li>Cron Triggers</li><li>Vue</li><li>Stencil</li><li>Angular</li>
-      </ul>
-    </div>
-  </section>
-</main>
-
-<footer>
-  <div class="wrap">
-    <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date.</p>
-  </div>
-</footer>
-
-<script>
+const CLIENT_SCRIPT = `
   // Category filter: plain client-side show/hide, no framework.
   const buttons = document.querySelectorAll("[data-filter]");
   const cards = document.querySelectorAll(".card[data-category]");
@@ -644,7 +577,292 @@ footer p { margin: 0; }
     demoBox.addEventListener("pointerup", () => { dragging = false; });
     demoBox.addEventListener("pointercancel", () => { dragging = false; });
   }
-</script>
+`;
+
+// One shell for every public page: same head furniture, header,
+// footer and script. `nav` picks the header links — contact links
+// on the home page (identity lives there), site links on archive
+// pages (a visitor who landed on a past drop needs the way back to
+// the latest one, not a second copy of the hero).
+function shell(opts: {
+  title: string;
+  description: string;
+  canonical: string;
+  nav: "home" | "archive";
+  current?: "archive";
+  ogTitle?: string;
+  ogDescription?: string;
+  extraHead?: string;
+  body: string;
+}): string {
+  const links = opts.nav === "home"
+    ? `<a href="${LINKEDIN}" rel="noopener" target="_blank">LinkedIn</a>
+      <a href="${GITHUB}" rel="noopener" target="_blank">GitHub</a>
+      <a href="mailto:${EMAIL}"><span class="email-full">${EMAIL}</span><span class="email-short">Email</span></a>`
+    : `<a href="/">Latest</a>
+      <a href="/drops"${opts.current === "archive" ? ' aria-current="page"' : ""}>Archive</a>
+      <a href="${GITHUB}" rel="noopener" target="_blank">GitHub</a>`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(opts.title)}</title>
+<meta name="description" content="${esc(opts.description)}">
+<meta name="author" content="Yashwanth Reddy">
+<meta property="og:title" content="${esc(opts.ogTitle ?? opts.title)}">
+<meta property="og:description" content="${esc(opts.ogDescription ?? opts.description)}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="${esc(opts.canonical)}">
+<link rel="canonical" href="${esc(opts.canonical)}">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='32' y='44' font-family='sans-serif' font-size='36' font-weight='700' fill='white' text-anchor='middle'%3EF%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+${opts.extraHead ?? ""}
+<style>${STYLES}</style>
+</head>
+<body>
+<header>
+  <div class="wrap header-inner">
+    <a class="wordmark" href="/"><span class="mark" aria-hidden="true">F</span>Future Vest</a>
+    <nav class="links" aria-label="${opts.nav === "home" ? "Contact" : "Site"}">
+      ${links}
+    </nav>
+  </div>
+</header>
+
+${opts.body}
+
+<footer>
+  <div class="wrap">
+    <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date.</p>
+  </div>
+</footer>
+
+<script>${CLIENT_SCRIPT}</script>
 </body>
 </html>`;
+}
+
+// The filterable card grid, identical on the home page and on a
+// drop permalink. `after` is page-specific footer content for the
+// section (archive/permalink links on home, nothing on a permalink
+// — its navigation sits above the grid instead).
+function findsSection(drop: Drop, heading: string, sub: string, after = ""): string {
+  const finds = drop.finds;
+  const categories = [...new Set(finds.map((f) => f.category))];
+  const countFor = (c: string) => finds.filter((f) => f.category === c).length;
+  return `<section class="finds" id="finds">
+      <div class="section-head">
+        <h2>${heading}</h2>
+        <p>${sub}</p>
+      </div>
+      <div class="filters" role="group" aria-label="Filter finds by category">
+        <button type="button" data-filter="All" aria-pressed="true">All <span class="count">${finds.length}</span></button>
+        ${categories.map((c) => `<button type="button" data-filter="${esc(c)}" aria-pressed="false">${dot(c)}${esc(c)} <span class="count">${countFor(c)}</span></button>`).join("\n        ")}
+      </div>
+      <div class="grid">
+        ${finds.map((f) => card(f, drop.date)).join("\n        ")}
+      </div>
+      <p class="showing" id="showing" aria-live="polite">Showing all ${finds.length} finds.</p>
+      ${after}
+    </section>`;
+}
+
+export function page(drop: Drop, trial: Trial, now: Date = new Date()): string {
+  const dropDate = drop.date;
+  const finds = drop.finds;
+  // Date-label honesty: "today" only when the drop really is today's
+  // (Asia/Kolkata). A stale or seed drop is the latest, never today's.
+  const isToday = drop.isoDate === istToday(now);
+  const dropLabel = isToday ? "Today&rsquo;s drop" : "Latest drop";
+  const findsLabel = isToday ? "today&rsquo;s finds" : "the latest finds";
+  const findsHeading = isToday ? "Today&rsquo;s AI finds" : "Latest AI finds";
+  const publishedNote = isToday
+    ? "Auto-published this morning — no manual posting"
+    : "Auto-published every morning — no manual posting";
+  return shell({
+    title: "Yashwanth Reddy — Principal Consultant & Full-Stack Developer | Future Vest",
+    description: "Yashwanth Reddy, Principal Consultant and full-stack developer in Hyderabad. Future Vest is his public lab: The AI Rabbit Hole, a daily drop of new AI skills, plugins, dev tools and models, gathered, curated and published automatically every morning by a Cloudflare Worker he built.",
+    canonical: "https://futurevest.online/",
+    nav: "home",
+    ogTitle: "Yashwanth Reddy — Future Vest",
+    ogDescription: "Principal Consultant and full-stack developer, Hyderabad. Daily AI finds, auto-published every morning by a Cloudflare Worker.",
+    extraHead: `<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Person","name":"Yashwanth Reddy","jobTitle":"Principal Consultant, Full-Stack Developer","worksFor":{"@type":"Organization","name":"Abjayon"},"address":{"@type":"PostalAddress","addressLocality":"Hyderabad","addressCountry":"IN"},"url":"https://futurevest.online/","email":"${EMAIL}","sameAs":["${LINKEDIN}","${GITHUB}"],"knowsAbout":["JavaScript","TypeScript","Vue.js","Stencil.js","Angular","Cloudflare Workers","AI agents"]}
+</script>`,
+    body: `
+
+<main>
+  <div class="wrap">
+    <section class="hero">
+      <h1>Yashwanth Reddy</h1>
+      <p class="role">Principal Consultant &amp; Full-Stack Developer, Hyderabad</p>
+      <p class="lede">I build web products with JavaScript and TypeScript — Vue, Stencil and Angular on the front, Cloudflare Workers and AI agents behind them. This site is the proof: it gathers, curates and publishes a fresh drop of AI finds every morning, entirely on its own.</p>
+      <div class="cta">
+        <a class="btn primary" href="${LINKEDIN}" rel="noopener" target="_blank">Connect on LinkedIn</a>
+        <a class="btn" href="#finds">See ${findsLabel}</a>
+      </div>
+      <ul class="proof">
+        <li><span class="live">●</span> <strong>${dropLabel}:</strong> ${esc(dropDate)}</li>
+        <li><strong>${finds.length} finds</strong>, each linked to its source</li>
+        <li>${publishedNote}</li>
+      </ul>
+    </section>
+
+    <div class="layout">
+    ${findsSection(drop, findsHeading,
+      "New skills, plugins, dev tools and models worth a developer&rsquo;s time.",
+      `<p class="archive-link"><a href="/drops">Browse past drops</a>${drop.seed ? "" : ` · <a href="/drops/${drop.isoDate}">Permalink to this drop</a>`}</p>`)}
+    ${trialSection(trial)}
+    </div>
+  </div>
+
+  <section class="how">
+    <div class="wrap">
+      <h2>How this site works</h2>
+      <p class="intro">No CMS, no manual posting, no one pressing publish. A scheduled Cloudflare Worker does the whole run every morning — a personal engineering experiment running in public, where you can inspect the output and the code behind it.</p>
+      <div class="steps">
+        <div class="step">
+          <span class="num" aria-hidden="true">1</span>
+          <h3>Gather</h3>
+          <p>A cron trigger collects fresh candidates from GitHub, Hacker News, Hugging Face and DEV — new agent skills, plugins, dev tools and models.</p>
+        </div>
+        <div class="step">
+          <span class="num" aria-hidden="true">2</span>
+          <h3>Curate</h3>
+          <p>Workers AI picks the finds worth your time and writes the summaries. Every published link is validated against the gathered candidates, so nothing is invented.</p>
+        </div>
+        <div class="step">
+          <span class="num" aria-hidden="true">3</span>
+          <h3>Publish</h3>
+          <p>The drop is stored in KV and served from the edge. If a run ever fails, yesterday&rsquo;s drop stays up — the page never goes blank.</p>
+        </div>
+      </div>
+      <ul class="tech">
+        <li>TypeScript</li><li>Hono</li><li>Cloudflare Workers</li><li>Workers AI</li>
+        <li>KV</li><li>Cron Triggers</li><li>Vue</li><li>Stencil</li><li>Angular</li>
+      </ul>
+    </div>
+  </section>
+</main>`,
+  });
+}
+
+// Archive index (/drops): every published drop, newest first, one
+// row per day. The row carries what choosing a day needs — date,
+// find count, and the drop's "Start here" pick — and the whole row
+// is the permalink, so there is exactly one target per day.
+export function archivePage(summaries: DropSummary[], now: Date = new Date()): string {
+  const today = istToday(now);
+  const rows = summaries.map((s, i) => {
+    const badge = s.isoDate === today
+      ? '<span class="badge">Today</span>'
+      : i === 0 ? '<span class="badge">Latest</span>' : "";
+    return `<li><a class="archive-row" href="/drops/${s.isoDate}">
+        <span class="when">${esc(s.date)}${badge}</span>
+        <span class="what">${s.finds} finds${s.featured ? ` · Start here: <strong>${esc(s.featured)}</strong>` : ""}</span>
+      </a></li>`;
+  }).join("\n      ");
+  return shell({
+    title: "Past drops — The AI Rabbit Hole | Future Vest",
+    description: "Every daily drop of AI skills, plugins, dev tools and models this personal engineering lab has published, newest first. Each date is a permanent link.",
+    canonical: "https://futurevest.online/drops",
+    nav: "archive",
+    current: "archive",
+    body: `<main>
+  <div class="wrap page-main">
+    <section class="page-head">
+      <h1>Past drops</h1>
+      <p class="lede">Every drop this lab has published, newest first. Each date is a permanent link to that day&rsquo;s finds, exactly as they went out that morning.</p>
+    </section>
+    ${summaries.length
+      ? `<ul class="archive-list">\n      ${rows}\n    </ul>`
+      : `<div class="empty-state"><p>No drops in the archive yet. The <a href="/">latest drop</a> is on the home page, and each new morning&rsquo;s drop will be filed here.</p></div>`}
+  </div>
+</main>`,
+  });
+}
+
+// One day's drop at its permalink (/drops/YYYY-MM-DD): the same
+// cards and filter as the home page, framed by older/newer
+// navigation so a shared link can walk the archive day by day.
+// No hero, no trial — those belong to the home page, and repeating
+// them here would bury the finds the link was shared for.
+export function dropPage(
+  drop: Drop,
+  neighbours: { older?: DropSummary; newer?: DropSummary; isLatest: boolean },
+  now: Date = new Date(),
+): string {
+  const isToday = drop.isoDate === istToday(now);
+  const label = isToday ? "Today&rsquo;s drop" : neighbours.isLatest ? "Latest drop" : "From the archive";
+  const nav = `<nav class="drop-nav" aria-label="Browse drops by day">
+      ${neighbours.older ? `<a href="/drops/${neighbours.older.isoDate}" rel="prev" aria-label="Older drop: ${esc(neighbours.older.date)}">&larr; ${esc(neighbours.older.date)}</a>` : ""}
+      <span class="spacer"></span>
+      <a href="/drops">All past drops</a>
+      ${neighbours.newer ? `<a href="/drops/${neighbours.newer.isoDate}" rel="next" aria-label="Newer drop: ${esc(neighbours.newer.date)}">${esc(neighbours.newer.date)} &rarr;</a>` : ""}
+    </nav>`;
+  return shell({
+    title: `AI finds — ${drop.date} | Future Vest`,
+    description: `${drop.finds.length} AI skills, plugins, dev tools and models from ${drop.date}, gathered and curated automatically by the Future Vest lab's Cloudflare Worker.`,
+    canonical: `https://futurevest.online/drops/${drop.isoDate}`,
+    nav: "archive",
+    body: `<main>
+  <div class="wrap page-main">
+    <section class="page-head">
+      <h1>AI finds — ${esc(drop.date)}</h1>
+      <p class="lede">${label} · ${drop.finds.length} finds, each linked to its source. Counts are as reported on the drop date.</p>
+    </section>
+    ${nav}
+    ${findsSection(drop, "The finds", "Filter by category, or start with the featured pick.")}
+  </div>
+</main>`,
+  });
+}
+
+// Unknown path or a day with no drop: say so plainly and offer the
+// two places that do exist, instead of a bare text 404.
+export function notFoundPage(what: string): string {
+  return shell({
+    title: "Not found | Future Vest",
+    description: "That page is not in the Future Vest lab. The latest drop and the archive of past drops are.",
+    canonical: "https://futurevest.online/",
+    nav: "archive",
+    body: `<main>
+  <div class="wrap page-main">
+    <section class="page-head">
+      <h1>Down the wrong hole</h1>
+      <p class="lede">${esc(what)}</p>
+      <div class="cta">
+        <a class="btn primary" href="/">See the latest drop</a>
+        <a class="btn" href="/drops">Browse past drops</a>
+      </div>
+    </section>
+  </div>
+</main>`,
+  });
+}
+
+// A real failure (KV unreadable) is a 500 that says so — never an
+// empty archive or a 404 pretending the drop does not exist.
+export function errorPage(): string {
+  return shell({
+    title: "Something went wrong | Future Vest",
+    description: "The Future Vest lab hit an error serving that page. The latest drop and the archive are one click away.",
+    canonical: "https://futurevest.online/",
+    nav: "archive",
+    body: `<main>
+  <div class="wrap page-main">
+    <section class="page-head">
+      <h1>Something went wrong</h1>
+      <p class="lede">That page could not be served just now. Nothing is lost — try the latest drop or the archive in a moment.</p>
+      <div class="cta">
+        <a class="btn primary" href="/">See the latest drop</a>
+        <a class="btn" href="/drops">Browse past drops</a>
+      </div>
+    </section>
+  </div>
+</main>`,
+  });
 }

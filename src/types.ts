@@ -67,6 +67,16 @@ export interface Candidate {
   meta?: FindMeta;
 }
 
+// One row of the public archive index (/drops): enough to choose a
+// day without fetching the whole drop. `featured` is the drop's
+// "Start here" find title, when it has one.
+export interface DropSummary {
+  isoDate: string;
+  date: string;
+  finds: number;
+  featured?: string;
+}
+
 export interface RefreshStatus {
   at: string;
   date: string;
@@ -101,6 +111,11 @@ export interface Curator {
 
 export interface DropStore {
   latest(): Promise<Drop | null>;
+  // The drop published on one IST day, for its /drops/YYYY-MM-DD
+  // permalink. Null for a malformed date or a day with no drop.
+  byDate(isoDate: string): Promise<Drop | null>;
+  // Every published drop as an archive summary, newest first.
+  archive(): Promise<DropSummary[]>;
   // URLs published in the `days` drops before `todayIso` (cross-day
   // dedupe: a find never repeats within a week).
   recentUrls(todayIso: string, days: number): Promise<Set<string>>;

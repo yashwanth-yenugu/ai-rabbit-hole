@@ -8,7 +8,9 @@
 // (see trial.ts) and rendered from there — fully autonomous.
 
 import { Hono } from "hono";
-import { page } from "./render";
+import type { Context } from "hono";
+import { archivePage, dropPage, errorPage, notFoundPage, page } from "./render";
+import { isValidIsoDate } from "./dates";
 import { refresh, selectCandidates } from "./refresh";
 import { BANNED_FILLER, buildPrompt, compositionIssues, workersAiCurator } from "./curator";
 import { isAllocationError, projectedRunEstimate } from "./budget";
@@ -59,17 +61,61 @@ app.get("/api/finds", async (c) => {
   return c.json({ drop: drop.date, isoDate: drop.isoDate, finds: drop.finds });
 });
 
+// Every public page carries the same cache/security headers. A
+// past drop never changes, so its permalink may cache for a day;
+// the home page and archive index turn over each morning.
+function pageHeaders(c: Context<{ Bindings: Env }>, maxAge: number): void {
+  c.header("cache-control", `public, max-age=${maxAge}`);
+  c.header("x-content-type-options", "nosniff");
+  c.header("referrer-policy", "strict-origin-when-cross-origin");
+}
+
 app.get("/", async (c) => {
   const drop = await currentDrop(c.env);
   const trial = await currentTrial(c.env);
   // Self-healing: a missing/stale weekly demo regenerates in the
   // background (attempt-gated in KV, so this cannot loop).
   try { c.executionCtx.waitUntil(maybeRefreshTrial(c.env)); } catch { /* no ctx in tests */ }
-  c.header("cache-control", "public, max-age=300");
-  c.header("x-content-type-options", "nosniff");
-  c.header("referrer-policy", "strict-origin-when-cross-origin");
+  pageHeaders(c, 300);
   return c.html(page(drop, trial));
 });
+
+// Archive (Day 5): every published drop stays reachable at
+// /drops/YYYY-MM-DD, indexed at /drops, newest first. The home
+// page fallback is untouched — if a morning run fails, yesterday's
+// drop stays live there and in the archive alike.
+app.get("/drops", async (c) => {
+  const summaries = await kvStore(c.env.RABBIT_HOLE).archive();
+  pageHeaders(c, 300);
+  return c.html(archivePage(summaries));
+});
+app.get("/drops/", (c) => c.redirect("/drops", 301));
+
+app.get("/drops/:date", async (c) => {
+  const isoDate = c.req.param("date");
+  const store = kvStore(c.env.RABBIT_HOLE);
+  const drop = isValidIsoDate(isoDate) ? await store.byDate(isoDate) : null;
+  if (!drop) {
+    pageHeaders(c, 300);
+    return c.html(
+      notFoundPage(isValidIsoDate(isoDate)
+        ? `No drop was published on ${isoDate}. Mornings that fail leave the previous drop up instead, so some dates are simply absent.`
+        : "Drop links look like /drops/2026-12-24 — a date, nothing else."),
+      404,
+    );
+  }
+  const summaries = await store.archive();
+  const at = summaries.findIndex((s) => s.isoDate === isoDate);
+  pageHeaders(c, 86400);
+  return c.html(dropPage(drop, {
+    // Summaries run newest first: the next row down is the older
+    // drop, the row above is the newer one.
+    older: at >= 0 ? summaries[at + 1] : undefined,
+    newer: at > 0 ? summaries[at - 1] : undefined,
+    isLatest: at === 0,
+  }));
+});
+app.get("/drops/:date/", (c) => c.redirect(`/drops/${c.req.param("date")}`, 301));
 
 // Local-only curation dry run: proves today's gathering/selection/
 // curation rules against real Workers AI without publishing a drop.
@@ -148,7 +194,16 @@ app.post("/__preview/curate", async (c) => {
   }
 });
 
-app.notFound((c) => c.text("Down the wrong hole. Try /", 404));
+app.onError((err, c) => {
+  console.log("request failed", String(err));
+  pageHeaders(c, 0);
+  return c.html(errorPage(), 500);
+});
+
+app.notFound((c) => {
+  pageHeaders(c, 300);
+  return c.html(notFoundPage("That page does not exist in this lab."), 404);
+});
 
 export default {
   fetch: app.fetch,
