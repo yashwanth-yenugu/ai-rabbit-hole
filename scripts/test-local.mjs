@@ -18,18 +18,27 @@ const fakeCandidates = (n, prefix = "c") => Array.from({ length: n }, (_, i) => 
 }));
 const fakeStore = () => {
   let drop = null, status = null;
+  const runs = [];
   return {
     latest: async () => drop,
+    byDate: async (iso) => (drop && drop.isoDate === iso ? drop : null),
+    archive: async () => (drop
+      ? [{ isoDate: drop.isoDate, date: drop.date, finds: drop.finds.length }]
+      : []),
     recentUrls: async () => new Set(),
     publish: async (d) => { drop = d; },
-    recordStatus: async (s) => { status = s; },
+    recordStatus: async (s) => { status = s; runs.unshift(s); },
     lastStatus: async () => status,
+    runHistory: async () => runs,
     get drop() { return drop; },
+    get runs() { return runs; },
   };
 };
 const okCurator = {
   curate: async (candidates) => ({
     model: "fake-model",
+    review: "Clean.",
+    usage: { calls: [{ role: "curator" }, { role: "reviewer" }], totalEstNeurons: 403 },
     finds: candidates.slice(0, 12).map((c, i) => ({
       category: "Dev tool", featured: i === 0, title: c.title,
       hook: "h", why: "w", tryThis: "t", source: c.source, url: c.url,
@@ -742,6 +751,194 @@ import { archivePage, dropPage, notFoundPage } from "../src/render.ts";
     "seed fallback has archive link but no permalink");
 }
 
+// --- Day 6: structured run metadata + public pipeline status ---
+import { pipelineStatus, publicRun, nextScheduledRun, formatIst } from "../src/status.ts";
+import { statusPage } from "../src/render.ts";
+{
+  // Published run records the full structured record.
+  const store = fakeStore();
+  const run = createRefresher({
+    sources: [
+      { name: "down", gather: async () => { throw new Error("boom"); } },
+      { name: "up", gather: async () => fakeCandidates(15) },
+    ],
+    curator: okCurator, store, clock: fixedClock,
+    trigger: "scheduled", cron: "20 3 * * *",
+  });
+  const st = await run();
+  assertEq(st.result === "published" && st.runId && st.startedAt === st.at
+    && st.finishedAt && st.durationMs === 0 && st.trigger === "scheduled"
+    && st.cron === "20 3 * * *" && st.stage === "publish",
+    "published run carries structured metadata");
+  assertEq(st.candidatesGathered === 15 && st.candidatesSelected === 15
+    && st.sourcesFailed === 1 && st.aiCalls === 2 && st.estNeurons === 403
+    && st.serving.isoDate === "2026-12-24" && st.serving.finds === 12,
+    "run records candidates, failed sources, AI calls, neurons, serving drop");
+  // Idempotent retry is recorded as its own run, no AI fields faked.
+  const st2 = await run();
+  assertEq(st2.result === "already-published" && st2.serving.finds === 12
+    && st2.model === undefined && st2.estNeurons === undefined
+    && store.runs.length === 2 && store.runs[0] === st2,
+    "already-published retry recorded without invented AI metadata");
+
+  // Gather failure records counts and stage, not just an error string.
+  const failStore = fakeStore();
+  const failRun = createRefresher({
+    sources: [{ name: "down", gather: async () => { throw new Error("boom"); } }],
+    curator: okCurator, store: failStore, clock: fixedClock,
+  });
+  const fst = await failRun();
+  assertEq(fst.result === "error" && fst.stage === "gather"
+    && fst.candidatesGathered === 0 && fst.sourcesFailed === 1,
+    "gather failure records stage and counts");
+
+  // Guard skip: startedAt is the skipped attempt, at stays the
+  // original exhaustion (guard never re-arms), expiry is explicit.
+  const guardStore = fakeStore();
+  const allocCurator = { curate: async () => {
+    throw new Error("4006: you have used up your daily free allocation of 10,000 neurons");
+  } };
+  const up = [{ name: "up", gather: async () => fakeCandidates(15) }];
+  const g1 = await createRefresher(
+    { sources: up, curator: allocCurator, store: guardStore, clock: fixedClock })();
+  assertEq(g1.result === "allocation-exhausted" && !g1.skipped
+    && g1.guardExpiresAt === "2026-12-24T07:00:00.000Z",
+    "fresh 4006 records guard expiry 3h out");
+  const g2 = await createRefresher({ sources: up, curator: okCurator,
+    store: guardStore, clock: () => new Date("2026-12-24T05:00:00Z") })();
+  assertEq(g2.skipped === true && g2.at === g1.at
+    && g2.startedAt === "2026-12-24T05:00:00.000Z"
+    && g2.guardExpiresAt === g1.guardExpiresAt,
+    "guard skip records attempt time without re-arming the guard");
+
+  // Store history: newest first, deduped, capped, corrupt-safe,
+  // and the pre-Day-6 last-run-only fallback.
+  const map = new Map();
+  const kv = {
+    get: async (k) => map.get(k) ?? null,
+    put: async (k, v) => { map.set(k, v); },
+    list: async () => ({ keys: [], list_complete: true, cursor: "" }),
+  };
+  const histStore = kvStore(kv);
+  const mkRun = (i) => ({ at: `2026-12-24T0${i}:00:00.000Z`, date: "2026-12-24",
+    result: "published", runId: "run-" + i, startedAt: `2026-12-24T0${i}:00:00.000Z` });
+  for (let i = 0; i < 35; i++) {
+    await histStore.recordStatus({ ...mkRun(i % 10), runId: "run-" + i,
+      at: new Date(Date.UTC(2026, 11, 24, 0, i)).toISOString(),
+      startedAt: new Date(Date.UTC(2026, 11, 24, 0, i)).toISOString() });
+  }
+  const history = await histStore.runHistory();
+  assertEq(history.length === 30 && history[0].runId === "run-34"
+    && history[29].runId === "run-5",
+    "run history capped at 30, newest first");
+  await histStore.recordStatus(history[0]);
+  assertEq((await histStore.runHistory()).length === 30,
+    "re-recording the same runId does not duplicate it");
+  map.set("status:runs", "{corrupt");
+  await histStore.recordStatus(mkRun(9));
+  assertEq((await histStore.runHistory()).length === 1,
+    "corrupt history rebuilds from the next recorded run");
+  const legacyMap = new Map([["status:last-run", JSON.stringify({
+    at: "2026-12-27T04:50:03.045Z", date: "2026-12-27", result: "already-published",
+  })]]);
+  const legacyStore = kvStore({ get: async (k) => legacyMap.get(k) ?? null,
+    put: async () => {}, list: kv.list });
+  const legacy = await legacyStore.runHistory();
+  assertEq(legacy.length === 1 && legacy[0].result === "already-published",
+    "pre-Day-6 last-run record serves as one-entry history");
+  assertEq(await kvStore({ get: async () => "{bad", put: async () => {}, list: kv.list })
+    .lastStatus() === null, "corrupt last-run reads as absent, never throws");
+  // Malformed run records are dropped, not served.
+  map.set("status:runs", JSON.stringify([
+    { at: "not-a-time", date: "2026-12-24", result: "published" },
+    { at: "2026-12-24T04:00:00Z", date: "2026-02-30", result: "published" },
+    { at: "2026-12-24T04:00:00Z", date: "2026-12-24", result: "hacked" },
+    mkRun(3),
+  ]));
+  assertEq((await histStore.runHistory()).length === 1,
+    "malformed run records filtered from history");
+
+  // Sanitisation: raw error and reviewer verdict never go public.
+  const pub = publicRun({ at: "2026-12-24T04:00:00Z", date: "2026-12-24",
+    result: "error", stage: "curate", error: "secret stack <script>",
+    review: "internal verdict", sourcesFailed: 2 });
+  assertEq(!JSON.stringify(pub).includes("secret")
+    && !JSON.stringify(pub).includes("internal verdict")
+    && pub.detail.includes("curating with Workers AI"),
+    "public run strips raw error and review, keeps plain detail");
+  const pubAlloc = publicRun({ ...g2 });
+  assertEq(pubAlloc.at === g2.startedAt && pubAlloc.skipped === true
+    && pubAlloc.detail.includes("Skipped without AI calls"),
+    "public guard skip shows attempt time and skip reason");
+
+  // Next scheduled run: IST boundaries, strictly after now.
+  assertEq(nextScheduledRun(new Date("2026-12-27T02:00:00Z")).toISOString()
+    === "2026-12-27T03:20:00.000Z", "before 08:50 IST, next is 08:50 IST");
+  assertEq(nextScheduledRun(new Date("2026-12-27T03:20:00Z")).toISOString()
+    === "2026-12-27T04:20:00.000Z", "exactly at a run time, next is the following attempt");
+  assertEq(nextScheduledRun(new Date("2026-12-27T07:30:00Z")).toISOString()
+    === "2026-12-28T03:20:00.000Z", "after 12:30 IST, next is tomorrow 08:50 IST");
+  assertEq(formatIst("2026-12-27T04:50:03.045Z") === "27 Dec 2026, 10:20 IST",
+    "run times render in IST, labelled");
+
+  // Overall state follows the serving drop, not the last result:
+  // a failed retry after today's publish still reads live.
+  const dropToday = { isoDate: "2026-12-27", date: "27 December 2026",
+    finds: [{ title: "x" }] };
+  const live = pipelineStatus({ drop: dropToday, archive: [{}, {}, {}],
+    runs: [{ at: "2026-12-27T04:50:00Z", date: "2026-12-27", result: "error" }],
+    trial: FIRST_TRIAL, now: new Date("2026-12-27T05:00:00Z") });
+  assertEq(live.state === "live-today" && live.headline === "Today's drop is live"
+    && live.archiveDrops === 3, "today's drop live despite a later failed retry");
+  const stale = pipelineStatus({
+    drop: { isoDate: "2026-12-26", date: "26 December 2026", finds: [{}, {}] },
+    archive: [{}],
+    runs: [{ at: "2026-12-27T03:20:00Z", date: "2026-12-27",
+      result: "allocation-exhausted" }],
+    trial: FIRST_TRIAL, now: new Date("2026-12-27T05:00:00Z") });
+  assertEq(stale.state === "serving-latest"
+    && stale.summary.includes("has not published yet")
+    && stale.summary.includes("26 December 2026")
+    && stale.summary.includes("AI allocation exhausted"),
+    "stale serving state is honest about what stayed live and why");
+  const seed = pipelineStatus({
+    drop: { isoDate: "2026-12-22", date: "22 December 2026", finds: [{}], seed: true },
+    archive: [], runs: [], trial: FIRST_TRIAL,
+    now: new Date("2026-12-27T05:00:00Z") });
+  assertEq(seed.state === "not-published-yet" && seed.runs.length === 0,
+    "seed fallback never reads as a published drop");
+
+  // Rendering: headline, facts, run rows, escaping, nav, no raw text.
+  const html = statusPage(pipelineStatus({
+    drop: dropToday, archive: [{}, {}],
+    runs: [
+      { at: "2026-12-27T03:20:00Z", startedAt: "2026-12-27T03:20:00Z",
+        date: "2026-12-27", result: "published", finds: 10,
+        pick: "acme/<script>kit", model: "@cf/meta/llama-4-scout-17b-16e-instruct",
+        candidatesSelected: 30, estNeurons: 403, error: "raw-secret",
+        review: "internal-verdict" },
+      { at: "2026-12-27T04:50:00Z", date: "2026-12-27",
+        result: "already-published", serving: { isoDate: "2026-12-27", finds: 10 } },
+    ],
+    trial: { ...FIRST_TRIAL, seed: false, generatedAt: "2026-12-23T16:51:59Z",
+      demo: { kind: "before-after" } },
+    now: new Date("2026-12-27T05:00:00Z"),
+  }));
+  assertEq(html.includes("Today&#39;s drop is live")
+    && html.includes("27 Dec 2026, 08:50 IST")
+    && html.includes("Llama 4 Scout 17B") && html.includes("~403 neurons"),
+    "status page shows state, IST run time, model and neuron estimate");
+  assertEq(!html.includes("<script>kit") && html.includes("&lt;script&gt;kit")
+    && !html.includes("raw-secret") && !html.includes("internal-verdict"),
+    "pick escaped; raw error and review absent from status page");
+  assertEq(html.includes('href="/status" aria-current="page"')
+    && html.includes('href="/api/status"')
+    && html.includes("most recent 30 runs are kept"),
+    "status nav current, API linked, retention stated");
+  assertEq(statusPage(seed).includes("No runs recorded yet"),
+    "empty history states itself plainly");
+}
+
 console.log("INTERFACE TESTS PASSED");
 
 
@@ -844,6 +1041,34 @@ assert(kvDown.status === 500 && (await kvDown.text()).includes("Something went w
 const slash = await worker.fetch(new Request("https://futurevest.online/drops/"), env);
 assert(slash.status === 301 && slash.headers.get("location") === "/drops",
   "trailing slash redirects to canonical archive");
+// Pipeline status routes against the drop the scheduled run published.
+const statusRes = await worker.fetch(new Request("https://futurevest.online/status"), env);
+const statusHtml = await statusRes.text();
+assert(statusRes.status === 200 && statusHtml.includes("Pipeline status")
+  && statusHtml.includes("Published") && statusHtml.includes(drop.date),
+  "status page serves the published run");
+assert(statusRes.headers.get("cache-control") === "public, max-age=60",
+  "status page caches briefly (it changes at cron times)");
+const apiStatusRes = await worker.fetch(
+  new Request("https://futurevest.online/api/status"), env);
+const apiStatus = await apiStatusRes.json();
+assert(apiStatusRes.status === 200 && apiStatus.runs.length === 1
+  && apiStatus.runs[0].result === "published"
+  && apiStatus.serving.isoDate === drop.isoDate
+  && apiStatus.nextRunAt && apiStatus.scheduleIst.length === 4,
+  "api/status returns structured sanitised status");
+assert(!("error" in apiStatus.runs[0]) && !("review" in apiStatus.runs[0]),
+  "api/status never carries raw error or review");
+assert(JSON.parse(kv.get("status:runs")).length === 1
+  && status.runId && status.trigger === "scheduled",
+  "scheduled run recorded into run history with trigger");
+const statusSlash = await worker.fetch(
+  new Request("https://futurevest.online/status/"), env);
+assert(statusSlash.status === 301
+  && statusSlash.headers.get("location") === "/status",
+  "status trailing slash redirects to canonical");
+assert(html.includes('href="/status">Pipeline status</a>'),
+  "home footer links to pipeline status");
 // Preview dry run is local-only: 404 without the .dev.vars flag
 // (production shape), and with the flag it curates without publishing.
 const previewBody = JSON.stringify({ candidates: fakeCandidates(15), excludeUrls: [], isoDate: "2026-12-25" });

@@ -5,7 +5,9 @@
 // without network. Gathering policy (dedupe, caps, partial failure),
 // idempotency and status recording live here and nowhere else.
 import { workersAiCurator } from "./curator";
-import { allocationDay, allocationExhaustedRecently, isAllocationError } from "./budget";
+import {
+  ALLOCATION_GUARD_MS, allocationDay, allocationExhaustedRecently, isAllocationError,
+} from "./budget";
 import { displayDate, istToday } from "./dates";
 import { productionSources } from "./sources";
 import { kvStore } from "./store";
@@ -18,6 +20,9 @@ export interface RefreshDeps {
   curator: Curator | null; // null when the AI binding is absent
   store: DropStore;
   clock?: () => Date;
+  // How this run was triggered, recorded in the run metadata.
+  trigger?: "scheduled" | "manual";
+  cron?: string;
 }
 
 // --- Candidate selection policy (Day 2: dedupe + source diversity) ---
@@ -99,9 +104,16 @@ export function selectCandidates(
   return selected;
 }
 
+interface GatherResult {
+  candidates: Candidate[];
+  gathered: number; // before dedupe/selection caps
+  sourcesFailed: number;
+  sourceErrors: string[]; // raw detail for status.error, never rendered
+}
+
 async function gatherCandidates(
   sources: CandidateSource[], now: Date, excludeUrls: Set<string>,
-): Promise<Candidate[]> {
+): Promise<GatherResult> {
   const settled = await Promise.allSettled(sources.map((s) => s.gather(now)));
   const all: Candidate[] = [];
   const sourceErrors: string[] = [];
@@ -113,14 +125,19 @@ async function gatherCandidates(
     all.push(...r.value);
   }
   const candidates = selectCandidates(all, excludeUrls);
-  if (candidates.length < 12 && sourceErrors.length) {
-    throw new Error("only " + candidates.length + " candidates; source errors: " + sourceErrors.join(" | "));
-  }
-  return candidates.map((c) => ({
-    ...c,
-    signal: c.signal.slice(0, 70),
-    description: c.description.slice(0, 110),
-  }));
+  // No throw here: the caller records the counts in the run record
+  // first, then fails the run — a gather failure still shows how
+  // far it got on /status.
+  return {
+    gathered: all.length,
+    sourcesFailed: sourceErrors.length,
+    sourceErrors,
+    candidates: candidates.map((c) => ({
+      ...c,
+      signal: c.signal.slice(0, 70),
+      description: c.description.slice(0, 110),
+    })),
+  };
 }
 
 export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus> {
@@ -128,9 +145,23 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
   return async function runRefresh(): Promise<RefreshStatus> {
     const now = clock();
     const today = istToday(now);
-    const status: RefreshStatus = { at: now.toISOString(), date: today, result: "error" };
+    // Structured run record (Day 6): every attempt — publish, skip,
+    // failure — records when it ran, what stage it reached and what
+    // stayed serving, so /status never has to infer a skip from a
+    // stale timestamp.
+    const status: RefreshStatus = {
+      at: now.toISOString(), date: today, result: "error",
+      runId: crypto.randomUUID(),
+      startedAt: now.toISOString(),
+      trigger: deps.trigger ?? "manual",
+      ...(deps.cron ? { cron: deps.cron } : {}),
+      stage: "check",
+    };
     try {
       const latest = await deps.store.latest();
+      if (latest) {
+        status.serving = { isoDate: latest.isoDate, finds: latest.finds.length };
+      }
       // 4006 guard: if the free allocation was exhausted within the
       // last 3 hours, skip without gathering or AI calls. The window
       // is rolling (~24h), so a later retry the same day can succeed
@@ -141,20 +172,38 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
         status.result = "already-published";
       } else if (allocationExhaustedRecently(last, now)) {
         status.result = "allocation-exhausted";
+        status.skipped = true;
         status.allocationDate = last?.allocationDate || allocationDay(now);
-        if (last?.at) status.at = last.at;
+        if (last?.at) {
+          status.at = last.at;
+          status.guardExpiresAt =
+            new Date(Date.parse(last.at) + ALLOCATION_GUARD_MS).toISOString();
+        }
         status.error = last?.error ||
           "daily free Workers AI allocation exhausted; retrying later";
       } else if (!deps.curator) {
         status.result = "awaiting-ai-binding";
       } else {
+        status.stage = "gather";
         const recent = await deps.store.recentUrls(today, 7).catch(() => new Set<string>());
-        const candidates = await gatherCandidates(deps.sources, now, recent);
-        if (candidates.length < 12) {
-          throw new Error("only " + candidates.length + " candidates gathered");
+        const gathered = await gatherCandidates(deps.sources, now, recent);
+        status.candidatesGathered = gathered.gathered;
+        status.candidatesSelected = gathered.candidates.length;
+        status.sourcesFailed = gathered.sourcesFailed;
+        if (gathered.candidates.length < 12) {
+          throw new Error("only " + gathered.candidates.length + " candidates" +
+            (gathered.sourceErrors.length
+              ? "; source errors: " + gathered.sourceErrors.join(" | ")
+              : " gathered"));
         }
-        const { finds, model, review, usage } = await deps.curator.curate(candidates, today);
-        if (usage) status.estNeurons = usage.totalEstNeurons;
+        status.stage = "curate";
+        const { finds, model, review, usage } =
+          await deps.curator.curate(gathered.candidates, today);
+        if (usage) {
+          status.estNeurons = usage.totalEstNeurons;
+          status.aiCalls = usage.calls.length;
+        }
+        status.stage = "publish";
         await deps.store.publish({
           isoDate: today, date: displayDate(today), finds, model,
           generatedAt: clock().toISOString(),
@@ -163,6 +212,7 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
         status.finds = finds.length;
         status.pick = finds[0].title;
         status.model = model;
+        status.serving = { isoDate: today, finds: finds.length };
         if (review) status.review = review;
       }
     } catch (err) {
@@ -170,10 +220,15 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
       if (isAllocationError(err)) {
         status.result = "allocation-exhausted";
         status.allocationDate = allocationDay(now);
+        status.guardExpiresAt =
+          new Date(now.getTime() + ALLOCATION_GUARD_MS).toISOString();
       } else {
         status.result = "error";
       }
     }
+    const finished = clock();
+    status.finishedAt = finished.toISOString();
+    status.durationMs = Math.max(0, finished.getTime() - now.getTime());
     await deps.store.recordStatus(status);
     console.log("rabbit-hole refresh", JSON.stringify(status));
     return status;
@@ -181,10 +236,12 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
 }
 
 // Production wiring: real adapters behind the same interface.
-export function refresh(env: Env): Promise<RefreshStatus> {
+export function refresh(env: Env, cron?: string): Promise<RefreshStatus> {
   return createRefresher({
     sources: productionSources,
     curator: env.AI ? workersAiCurator(env.AI) : null,
     store: kvStore(env.RABBIT_HOLE),
+    trigger: "scheduled",
+    ...(cron ? { cron } : {}),
   })();
 }

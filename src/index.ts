@@ -9,8 +9,9 @@
 
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { archivePage, dropPage, errorPage, notFoundPage, page } from "./render";
+import { archivePage, dropPage, errorPage, notFoundPage, page, statusPage } from "./render";
 import { isValidIsoDate } from "./dates";
+import { pipelineStatus } from "./status";
 import { refresh, selectCandidates } from "./refresh";
 import { BANNED_FILLER, buildPrompt, compositionIssues, workersAiCurator } from "./curator";
 import { isAllocationError, projectedRunEstimate } from "./budget";
@@ -117,6 +118,33 @@ app.get("/drops/:date", async (c) => {
 });
 app.get("/drops/:date/", (c) => c.redirect(`/drops/${c.req.param("date")}`, 301));
 
+// Public pipeline status (Day 6): the sanitised view of the run
+// history — today's state, next attempt, recent runs — as a page
+// for people and JSON for machines. /health stays the owner's raw
+// debugging surface (lastRun verbatim); nothing raw reaches here.
+async function currentStatus(env: Env) {
+  const store = kvStore(env.RABBIT_HOLE);
+  const [drop, archive, runs, trial] = await Promise.all([
+    currentDrop(env),
+    store.archive(),
+    store.runHistory(),
+    currentTrial(env),
+  ]);
+  return pipelineStatus({ drop, archive, runs, trial });
+}
+
+app.get("/status", async (c) => {
+  pageHeaders(c, 60);
+  return c.html(statusPage(await currentStatus(c.env)));
+});
+app.get("/status/", (c) => c.redirect("/status", 301));
+
+app.get("/api/status", async (c) => {
+  c.header("access-control-allow-origin", "*");
+  c.header("cache-control", "public, max-age=60");
+  return c.json(await currentStatus(c.env));
+});
+
 // Local-only curation dry run: proves today's gathering/selection/
 // curation rules against real Workers AI without publishing a drop.
 // Gated by PREVIEW_CURATE, which exists only in .dev.vars under
@@ -208,12 +236,12 @@ app.notFound((c) => {
 export default {
   fetch: app.fetch,
 
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     // Daily drop first, then the weekly trial check: generation only
     // fires when the stored demo is missing or over a week old, so
     // the trial rolls weekly with no deploy and no manual work.
     ctx.waitUntil((async () => {
-      const status = await refresh(env);
+      const status = await refresh(env, event.cron);
       // Allocation exhausted: no trial AI calls either today.
       if (status.result !== "allocation-exhausted") {
         await maybeRefreshTrial(env, { force: true });

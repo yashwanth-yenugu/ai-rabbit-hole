@@ -77,15 +77,48 @@ export interface DropSummary {
   featured?: string;
 }
 
+export type RefreshResult =
+  | "published"
+  | "already-published"
+  | "allocation-exhausted"
+  | "awaiting-ai-binding"
+  | "error";
+
+// Structured run metadata (Day 6). One record per scheduled attempt,
+// retained as a short history (see store.ts) and shown, sanitised,
+// on the public /status page. `at`/`date`/`result` keep their
+// original meaning for the allocation guard and /health consumers:
+// on a guard skip `at` stays the original exhaustion time (so the
+// guard never re-arms) while `startedAt` records when the skipped
+// attempt actually happened.
 export interface RefreshStatus {
   at: string;
-  date: string;
-  result: string;
+  date: string; // IST day the run was for
+  result: RefreshResult;
+  runId?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  trigger?: "scheduled" | "manual";
+  cron?: string; // cron expression that fired, when scheduled
+  // Stage the run reached (or failed in): gather -> curate -> publish.
+  stage?: "check" | "gather" | "curate" | "publish";
+  // True when the allocation guard skipped the attempt without
+  // gathering or AI calls; guardExpiresAt says when a retry may run.
+  skipped?: boolean;
+  guardExpiresAt?: string;
+  candidatesGathered?: number;
+  candidatesSelected?: number;
+  sourcesFailed?: number;
+  aiCalls?: number;
   finds?: number;
   pick?: string;
   model?: string;
   review?: string; // reviewer verdict summary, status only, never rendered
-  error?: string;
+  error?: string; // raw detail for /health only, never on /status
+  // The drop left serving after this run, so a failed morning still
+  // records exactly what stayed live.
+  serving?: { isoDate: string; finds: number };
   // UTC day the free Workers AI allocation was exhausted (4006),
   // informational; the guard itself expires 3h after `at`.
   allocationDate?: string;
@@ -122,6 +155,10 @@ export interface DropStore {
   publish(drop: Drop): Promise<void>;
   recordStatus(status: RefreshStatus): Promise<void>;
   lastStatus(): Promise<RefreshStatus | null>;
+  // Recent runs, newest first (capped in the adapter). Falls back
+  // to the single last-run record for history recorded before
+  // Day 6, so /status is never blank while a last run exists.
+  runHistory(): Promise<RefreshStatus[]>;
 }
 
 // --- Weekly trial (see trial.ts) ---

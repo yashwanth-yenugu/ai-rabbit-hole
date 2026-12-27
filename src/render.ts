@@ -12,6 +12,7 @@
 // dominating, never buried at the bottom, no verdict jargon.
 import type { DemoSpec, Drop, DropSummary, Find, Trial } from "./types";
 import { istToday } from "./dates";
+import { formatIst, type PipelineStatus } from "./status";
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -415,8 +416,14 @@ footer p { margin: 0; }
   .grid { grid-template-columns: minmax(0, 1fr); }
   .card.featured { grid-column: span 1; }
   .cta .btn { flex: 1 1 auto; justify-content: center; }
-  nav.links a { padding: 8px 7px; font-size: 14px; }
-  .wordmark { font-size: 16px; }
+  .header-inner { gap: 8px; }
+  nav.links { gap: 2px; flex-wrap: nowrap; }
+  /* Archive/status nav has four links; GitHub (also on the home
+     page) drops out on small screens so the header stays one row. */
+  nav.links a.nav-github { display: none; }
+  nav.links a { padding: 8px 6px; font-size: 13.5px; }
+  .wordmark { font-size: 15px; gap: 8px; }
+  .wordmark .mark { width: 27px; height: 27px; font-size: 15px; }
 }
 /* Archive index and drop permalinks (Day 5). Same cards, same
    shell; the archive adds one scannable row per published day and
@@ -464,6 +471,53 @@ nav.links a[aria-current="page"] { background: var(--surface-soft); color: var(-
   .page-head .lede { font-size: 15px; line-height: 1.5; }
   .archive-row { padding: 16px 18px; }
   .drop-nav a { padding: 0 13px; font-size: 14px; }
+}
+/* Pipeline status (Day 6): one honest headline, the facts behind
+   it, and the recent runs. No controls — nothing here needs one. */
+.status-state {
+  display: inline-flex; align-items: center; gap: 8px; font-weight: 700;
+  font-size: 14px; padding: 6px 14px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  margin: 0 0 14px;
+}
+.status-state .state-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.status-state.live-today .state-dot { background: #059669; }
+.status-state.serving-latest .state-dot { background: #d97706; }
+.status-state.not-published-yet .state-dot { background: #64748b; }
+.status-facts {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px; max-width: 860px; margin: 18px 0 34px; padding: 0; list-style: none;
+}
+.status-facts li {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px 20px;
+}
+.status-facts .fact-label {
+  display: block; font-size: 12px; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--muted); margin-bottom: 4px;
+}
+.status-facts .fact-value { font-weight: 600; color: var(--ink); overflow-wrap: break-word; }
+.status-facts .fact-note { display: block; font-size: 14px; color: var(--muted); }
+.runs-head { font-size: 22px; letter-spacing: -0.02em; color: var(--ink); margin: 0 0 6px; font-weight: 800; }
+.runs-note { color: var(--muted); font-size: 14px; margin: 0 0 16px; max-width: 860px; }
+.runs-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; max-width: 860px; }
+.run-row {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px 20px;
+}
+.run-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
+.run-when { font-weight: 700; color: var(--ink); white-space: nowrap; }
+.run-result { font-size: 13px; font-weight: 700; padding: 2px 10px; border-radius: 999px; white-space: nowrap; }
+.run-result.published { background: #ecfdf5; color: #065f46; }
+.run-result.already-published { background: var(--accent-soft); color: var(--accent-dark); }
+.run-result.allocation-exhausted, .run-result.awaiting-ai-binding { background: #fffbeb; color: #92400e; }
+.run-result.error { background: #fef2f2; color: #991b1b; }
+.run-detail { margin: 6px 0 0; font-size: 15px; }
+.run-pick { margin: 4px 0 0; font-size: 14px; color: var(--muted); overflow-wrap: break-word; }
+@media (max-width: 600px) {
+  .status-facts { grid-template-columns: minmax(0, 1fr); }
+  .run-row { padding: 14px 16px; }
+  .run-when { white-space: normal; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -589,7 +643,7 @@ function shell(opts: {
   description: string;
   canonical: string;
   nav: "home" | "archive";
-  current?: "archive";
+  current?: "archive" | "status";
   ogTitle?: string;
   ogDescription?: string;
   extraHead?: string;
@@ -601,7 +655,8 @@ function shell(opts: {
       <a href="mailto:${EMAIL}"><span class="email-full">${EMAIL}</span><span class="email-short">Email</span></a>`
     : `<a href="/">Latest</a>
       <a href="/drops"${opts.current === "archive" ? ' aria-current="page"' : ""}>Archive</a>
-      <a href="${GITHUB}" rel="noopener" target="_blank">GitHub</a>`;
+      <a href="/status"${opts.current === "status" ? ' aria-current="page"' : ""}>Status</a>
+      <a class="nav-github" href="${GITHUB}" rel="noopener" target="_blank">GitHub</a>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -636,7 +691,7 @@ ${opts.body}
 
 <footer>
   <div class="wrap">
-    <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date.</p>
+    <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date. <a href="/status">Pipeline status</a></p>
   </div>
 </footer>
 
@@ -816,6 +871,66 @@ export function dropPage(
     </section>
     ${nav}
     ${findsSection(drop, "The finds", "Filter by category, or start with the featured pick.")}
+  </div>
+</main>`,
+  });
+}
+
+// Pipeline status (/status, Day 6): is today's drop live, what is
+// serving if not, when the next attempt runs, and what the recent
+// scheduled runs actually did. Everything shown comes from the
+// sanitised PipelineStatus view (status.ts) — raw errors and the
+// reviewer verdict never reach this page. The payoff is trust: a
+// visitor (or Yashwanth at 09:00) can see the automation working,
+// including its failures, without reading /health JSON.
+export function statusPage(status: PipelineStatus): string {
+  const serving = status.serving;
+  const trialNote = status.trial.demo
+    ? `Demo generated ${formatIst(status.trial.generatedAt)}${status.trial.stale ? "; a refreshed demo is prepared automatically" : ""}.`
+    : "Demo will appear once Workers AI generates it.";
+  const facts = [
+    `<li><span class="fact-label">Serving now</span>
+      <span class="fact-value">${serving.seed ? "No published drop yet" : `${esc(serving.date)} · ${serving.finds} finds`}</span>
+      ${serving.seed ? "" : `<span class="fact-note"><a href="/drops/${serving.isoDate}">Permalink to this drop</a></span>`}</li>`,
+    `<li><span class="fact-label">Next scheduled run</span>
+      <span class="fact-value">${esc(formatIst(status.nextRunAt))}</span>
+      <span class="fact-note">Attempts run daily at ${status.scheduleIst.join(", ")} IST; later ones are retries and do nothing once the day's drop is live.</span></li>`,
+    `<li><span class="fact-label">Archive</span>
+      <span class="fact-value">${status.archiveDrops} published drop${status.archiveDrops === 1 ? "" : "s"}</span>
+      <span class="fact-note"><a href="/drops">Browse past drops</a></span></li>`,
+    `<li><span class="fact-label">Trial of the week</span>
+      <span class="fact-value">${esc(status.trial.name)}</span>
+      <span class="fact-note">${esc(trialNote)}</span></li>`,
+  ].join("\n      ");
+  const runs = status.runs.map((run) => `<li class="run-row">
+        <div class="run-top">
+          <span class="run-when">${esc(formatIst(run.at))}</span>
+          <span class="run-result ${esc(run.result)}">${esc(run.label)}</span>
+        </div>
+        <p class="run-detail">${esc(run.detail)}</p>
+        ${run.pick ? `<p class="run-pick">Start here: <strong>${esc(run.pick)}</strong></p>` : ""}
+      </li>`).join("\n      ");
+  return shell({
+    title: "Pipeline status — The AI Rabbit Hole | Future Vest",
+    description: "Whether today's AI finds drop is live, what is serving if it is not, when the next scheduled run happens, and what the recent automated runs did.",
+    canonical: "https://futurevest.online/status",
+    nav: "archive",
+    current: "status",
+    body: `<main>
+  <div class="wrap page-main">
+    <section class="page-head">
+      <p class="status-state ${status.state}"><span class="state-dot" aria-hidden="true"></span>${esc(status.headline)}</p>
+      <h1>Pipeline status</h1>
+      <p class="lede">${esc(status.summary)}</p>
+    </section>
+    <ul class="status-facts">
+      ${facts}
+    </ul>
+    <h2 class="runs-head">Recent runs</h2>
+    <p class="runs-note">Every scheduled attempt is recorded here, including retries that found the drop already live and mornings that failed. Only the most recent 30 runs are kept; runs from before this history existed were not retained. Machine-readable version: <a href="/api/status">/api/status</a>.</p>
+    ${status.runs.length
+      ? `<ul class="runs-list">\n      ${runs}\n    </ul>`
+      : `<div class="empty-state"><p>No runs recorded yet. The next scheduled attempt is ${esc(formatIst(status.nextRunAt))}.</p></div>`}
   </div>
 </main>`,
   });

@@ -44,7 +44,7 @@ returns invalid output — see the neuron budget below), then a reviewer model
 revises once — only when the reviewer actually flags issues —
 before validation has final say, validates that every published URL came from the candidates,
 and stores the drop in the `RABBIT_HOLE` KV namespace
-(`drop:latest`, dated archives, `status:last-run`). The page serves
+(`drop:latest`, dated archives, `status:last-run`, `status:runs`). The page serves
 the KV drop; the seed drop in `src/seed.ts` is only a fallback so
 the page never goes blank. `/health` reports the drop and last run.
 
@@ -100,9 +100,30 @@ explanation; permalinks cache for a day since a past drop never
 changes. The seed fallback is not a published drop and is not
 archived.
 
+**Public pipeline status (roadmap Day 6).** Every scheduled
+attempt — publish, idempotent retry, allocation-guard skip,
+failure — records a structured run record in KV (`status:last-run`
+for the latest, `status:runs` for the most recent 30, newest
+first): start/finish times and duration, trigger and cron
+expression, stage reached (check/gather/curate/publish),
+candidates gathered/selected, failed sources, AI calls and
+estimated neurons, and the drop left serving afterwards. A guard
+skip keeps `at` at the original exhaustion time (so the guard
+never re-arms) while `startedAt` records the skipped attempt and
+`guardExpiresAt` when a retry may run. `/status` renders the
+sanitised view — whether today's drop is live (derived from the
+serving drop's date, never the last result alone), what stays
+live if not, the next scheduled attempt, archive size, trial
+state and the recent runs in plain language — and `/api/status`
+returns the same as JSON. Raw error strings and the reviewer
+verdict stay in `/health` only; they never reach the public page.
+Runs from before Day 6 were not retained beyond the single
+last-run record, which `/status` shows until new runs accumulate.
+
 Routes: `/` (page), `/drops` (archive index),
-`/drops/YYYY-MM-DD` (drop permalink), `/api/finds` (JSON),
-`/health` (JSON), www -> apex 301.
+`/drops/YYYY-MM-DD` (drop permalink), `/status` (pipeline status),
+`/api/finds` (JSON), `/api/status` (JSON), `/health` (JSON),
+www -> apex 301.
 
 ## Workers AI neuron budget (free allocation, no paid plan)
 
@@ -180,9 +201,12 @@ src/budget.ts    neuron rates/caps, allocation-exhausted (4006) guard
 src/store.ts     KV drop-store adapter (owns key naming, archive
                  index cache/reconcile) + seed fallback
 src/dates.ts     IST date helpers
+src/status.ts    public pipeline status: sanitised run view, next
+                 scheduled run, honest headline derivation
 src/render.ts    server-rendered public pages (home hero, archive
-                 index, drop permalinks) sharing one shell, filterable
-                 find cards, trial demo templates, how-it-works
+                 index, drop permalinks, pipeline status) sharing one
+                 shell, filterable find cards, trial demo templates,
+                 how-it-works
 src/trial.ts     weekly trial: AI demo-spec generation, validation,
                  KV storage, staleness/self-healing trigger
 src/seed.ts      fallback seed drop
@@ -277,9 +301,11 @@ Cloudflare's own GitHub connection and build token.
 
 ## Troubleshooting
 
-- **Site shows yesterday's drop:** check `/health`. `lastRun`
-  records the latest cron result and error. The 09:50, 10:20 and
-  12:30 IST retries usually recover a failed 08:50 run on their own.
+- **Site shows yesterday's drop:** check `/status` for the plain
+  version (what is serving, last attempt, next retry) or `/health`
+  for the raw record. `lastRun` records the latest cron result and
+  error. The 09:50, 10:20 and 12:30 IST retries usually recover a
+  failed 08:50 run on their own.
 - **Build failed after a push:** open the Worker's *Settings ->
   Builds* in the Cloudflare dashboard for logs. The usual causes
   are a typecheck error or `npm test` failing to gather candidates
