@@ -17,8 +17,9 @@ import {
 } from "./budget";
 import type { DemoSpec, Env, Find, Trial } from "./types";
 
-// Neuron budget: Gemma 4 primary, GPT-OSS-120B only as fallback
-// on invalid output; 4006 aborts immediately.
+// Neuron budget: Gemma 4 primary, GPT-OSS-120B reasoning-low
+// only as fallback on invalid output (quality-max
+// envelope, 28 Dec 2026 — see budget.ts); 4006 aborts immediately.
 export const TRIAL_MODELS = [CURATOR_MODEL, FALLBACK_MODEL];
 const AI_MODELS = TRIAL_MODELS;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;

@@ -38,11 +38,13 @@ handler gathers candidates from public sources (GitHub search for
 new ai-agents/mcp/llm repos, Hacker News, Hugging Face trending
 models, DEV), curates a dynamic number of finds (8-18, however many
 candidates earn a slot — no fixed quota) with Workers AI
-(Gemma 4 26B A4B primary, thinking off; GPT-OSS-120B runs only as fallback when Gemma
-returns invalid output — see the neuron budget below), then a reviewer model
-(Mistral Small, a different family) edits the draft and the curator
-revises once — only when the reviewer actually flags issues —
-before validation has final say, validates that every published URL came from the candidates,
+(Gemma 4 26B A4B primary over a 48-candidate rich prompt;
+GPT-OSS-120B runs only as fallback when Gemma returns invalid
+output — see the neuron budget below), then two reviewer models
+from different families (Mistral Small, then GPT-OSS-120B) edit
+the draft and the curator revises — up to two review/revision
+rounds, only when a reviewer actually flags issues — before
+validation has final say, validates that every published URL came from the candidates,
 and stores the drop in the `RABBIT_HOLE` KV namespace
 (`drop:latest`, dated archives, `status:last-run`, `status:runs`). The page serves
 the KV drop; the seed drop in `src/seed.ts` is only a fallback so
@@ -128,63 +130,99 @@ www -> apex 301.
 ## Workers AI neuron budget (free allocation, no paid plan)
 
 The site runs on the free Workers AI allocation: **10,000 neurons
-per day, resetting 00:00 UTC**. Yashwanth chose to fit the free
-allocation rather than enable a paid plan (24 Dec 2026, after
-repeated preview runs exhausted that day's allocation — one daily
-pipeline run never did). Rates below are neurons per million tokens
-(Cloudflare pricing, verified 2026-12-28); estimates use
-chars/4 ≈ tokens. `src/budget.ts` holds the rates and caps.
+per day**. The first design (24 Dec 2026) squeezed a run to ~199
+neurons typical; on 28 Dec 2026 Yashwanth approved spending up
+to **~5,000/day worst case** on quality instead. The pipeline is
+now quality-max inside that envelope: a 48-candidate pool
+(per-source caps 20 GitHub / 12 HN / 10 DEV / 8 HF), a rich
+36,000-char prompt budget with fuller descriptions and README
+intros (more repos enriched, longer intros), two reviewers from
+different families seeing the draft plus 20 unchosen candidates
+with README intros, and up to two review/revision rounds.
+Reasoning modes stay off/low — Gemma thinking-on and GPT-OSS
+reasoning-medium both exceeded a 60s preview cap on the rich
+prompt and thinking-on did not return within 12 minutes via the
+API, risking the 15-minute cron wall limit; the rich prompt +
+reviewers captured the quality gain at ~90s total preview
+latency. Rates below are neurons per million tokens (Cloudflare
+pricing, re-verified 2026-12-28 from catalogue prices at $0.011
+per 1,000 neurons); estimates use chars/4 ≈ tokens, and status
+records the provider's actual `usage.neurons` when returned.
+`src/budget.ts` holds the rates and caps.
 
 | Model | Role | Input | Output |
 |---|---|---:|---:|
 | Gemma 4 26B A4B | curator + trial primary (thinking off) | 9,091 | 27,273 |
-| GPT-OSS-120B | fallback on invalid output only (reasoning low) | 31,818 | 68,182 |
-| Mistral Small 3.1 24B | reviewer (different family) | 31,876 | 50,488 |
+| GPT-OSS-120B | fallback curator (invalid Gemma output only) + second reviewer (reasoning low) | 31,818 | 68,182 |
+| Mistral Small 3.1 24B | first reviewer (different family) | 31,876 | 50,488 |
 
 Model choice surveyed 28 Dec 2026 against all 27 current Workers
 AI text-generation models (paid-only and deprecated excluded):
-Gemma 4 is the cheapest strong curator; GLM-4.7-Flash and
-GPT-OSS-20B reviewers hallucinated category rules in preview, so
-Mistral Small stays reviewer. Per-call estimates (curator prompt capped at 14,000 chars
-≈ 3,500 tokens, output capped at 4,500 tokens; reviewer prompt
-~6,900 chars, output capped at 1,200):
+Gemma 4 is cheap enough that repair, two reviewers, two revision
+rounds, a full failed retry and the weekly trial all fit the
+~5,000 envelope; GPT-OSS-120B as primary curator cannot fit it
+with a full retry, Qwen3.8 27B (40,909/290,909) and Llama 3.3
+70B (26,668/204,805) output rates price a repair+revision
+pipeline out, and GLM-4.7-Flash / GPT-OSS-20B reviewers
+hallucinated category rules in preview. A/B preview on the same
+real candidate pool (28 Dec 2026): lean (30 candidates, 14k
+prompt, one reviewer) 255 actual neurons, 10 finds, generic
+model copy ("trending on Hugging Face", truncated install
+command); quality (42 candidates, 26k prompt, two reviewers,
+revision) 503 actual neurons, 10 finds, 0 composition issues, 0
+filler, concrete grounded copy (benchmark figures, full install
+commands, context-window details), and the second reviewer caught
+an unrelated install command the first missed. Production runs a
+slightly deeper 48-candidate / 36k-budget version of the
+previewed quality set. Per-call estimates (curator prompt capped
+at 36,000 chars, output capped at 6,000 tokens; reviewer prompts
+~14,000 chars at caps, outputs capped at 2,000 / 2,500):
 
 | Call | Typical | At caps |
 |---|---:|---:|
-| Curator (Gemma 4) | ~114 | ~155 |
-| Reviewer (Mistral Small) | ~85 | ~116 |
-| Revision (Gemma 4, only if reviewer flags issues) | ~125 | ~166 |
-| Repair (Gemma 4, at most one, composition only) | ~117 | ~158 |
-| GPT-OSS-120B fallback curator (invalid Gemma output only) | ~316 | ~418 |
-| Weekly trial (Gemma 4) | ~90 | ~90 |
+| Curator (Gemma 4) | ~126 | ~245 |
+| Reviewer 1 (Mistral Small) | ~142 | ~213 |
+| Reviewer 2 (GPT-OSS-120B, reasoning low) | ~176 | ~282 |
+| Revision (Gemma 4, per round, only if flagged) | ~130 | ~266 |
+| Repair (Gemma 4, at most one, composition only) | ~130 | ~250 |
+| GPT-OSS-120B fallback curator (invalid Gemma output only) | ~381 | ~695 |
+| Weekly trial (Gemma 4) | ~45 | ~89 |
 
 Daily totals vs the 10,000 allocation:
 
-- **Typical clean day** (curator + reviewer, revision skipped):
-  **~199 neurons (2%)**.
-- **Typical revision day**: **~324 (3%)**.
-- **Worst Gemma path** (every cap maxed, repair + revision):
-  **~595 (6%)**.
-- **Pathological worst case** (Gemma invalid, full fallback path
-  with repair + revision, plus weekly trial):
-  **~1,600 (16%)** — still comfortable, and cron retries after a
+- **Typical clean day** (curator + both reviewers, no revision):
+  **~460 neurons (5%)**.
+- **Typical revision day** (one revision + second review round):
+  **~900 (9%)**; a second revision lands ~1,050.
+- **Worst single run** (every cap maxed, repair + two full
+  review/revision rounds): **~2,017 (20%)**.
+- **Worst day** (worst run + one full failed retry + weekly trial
+  on both models at caps): **~4,365 (44%)** — inside the ~5,000
+  envelope Yashwanth approved, and cron retries after a
   successful publish are idempotent no-ops.
+- **Pathological fallback day** (Gemma invalid, GPT-OSS curator
+  with repair + Mistral review + revision, plus trial): ~2,600;
+  only a second consecutive full fallback retry would pass 5,000,
+  still well inside the 10,000 free allocation (no paid plan, so
+  no bill either way).
 
 Guards that keep it there: prompt-size budget enforced in
-`buildPrompt` (slim candidate fields, no card metadata in the
-prompt), output-token caps per role, at most one repair pass,
-revision skipped on a clean reviewer verdict, and a **4006 guard**:
-any allocation error aborts the run immediately (no fallback
-spend), records `status:last-run` as `allocation-exhausted`, and
-cron retries / trial triggers check that status and skip without
-AI calls for **3 hours**. The allocation behaves like a rolling
-24-hour window, not a 00:00 UTC reset (observed 25 Dec 2026: the
+`buildPrompt` (rich candidate fields stepping down trim levels,
+no card metadata in the prompt), output-token caps per role, at
+most one repair pass, revision rounds only on flagged issues,
+second reviewer skipped when the fallback curator ran (GPT-OSS
+reviewing itself), and a **4006 guard**: any allocation error
+aborts the run immediately (no fallback spend), records
+`status:last-run` as `allocation-exhausted`, and cron retries /
+trial triggers check that status and skip without AI calls for
+**3 hours**. The allocation behaves like a rolling 24-hour
+window, not a 00:00 UTC reset (observed 25 Dec 2026: the
 previous day's ~12,203-neuron preview burn still counted the next
-morning, then aged out during the day), so after the guard expires
-a same-day retry — the 12:30 IST trigger exists for this — can
-succeed; a fresh 4006 re-arms the guard. The previous drop stays
-live meanwhile. `/health`
-reports the last run including its estimated neuron spend.
+morning, then aged out during the day), so after the guard
+expires a same-day retry — the 12:30 IST trigger exists for this
+— can succeed; a fresh 4006 re-arms the guard. The previous drop
+stays live meanwhile. `/health` reports the last run including
+its neuron spend (provider-reported when available).
 
 **Preview discipline:** preview runs call real Workers AI and
 consume the *same* production allocation. Default local testing is

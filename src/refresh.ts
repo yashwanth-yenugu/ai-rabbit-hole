@@ -59,15 +59,24 @@ export function isNearDuplicate(a: Candidate, b: Candidate): boolean {
   return shared / Math.min(ta.size, tb.size) >= 0.75 && shared >= 2;
 }
 
-// Per-source caps for the 30 candidates shown to the curator, so no
+// Per-source caps for the candidates shown to the curator, so no
 // source can crowd the others out of the prompt. Leftover slots fill
-// round-robin from whatever remains.
-const PROMPT_CAPS: Record<string, number> = {
+// round-robin from whatever remains. Quality-max pool (28 Dec
+// 2026): 48 candidates under QUALITY_PROMPT_CAPS by default; the
+// lean caps remain for previews/tests that ask for them.
+export const PROMPT_CAPS: Record<string, number> = {
   "github.com": 14, "news.ycombinator.com": 7, "dev.to": 6, "huggingface.co": 6,
 };
+// Quality-max pool (28 Dec 2026): more candidates per source so the
+// curator chooses from a deeper bench; shares stay proportional.
+export const QUALITY_PROMPT_CAPS: Record<string, number> = {
+  "github.com": 20, "news.ycombinator.com": 12, "dev.to": 10, "huggingface.co": 8,
+};
+export const CANDIDATE_LIMIT = 48;
 
 export function selectCandidates(
-  all: Candidate[], excludeUrls: Set<string>, limit = 30,
+  all: Candidate[], excludeUrls: Set<string>, limit = CANDIDATE_LIMIT,
+  caps: Record<string, number> = QUALITY_PROMPT_CAPS,
 ): Candidate[] {
   const excluded = new Set([...excludeUrls].map(normalizeUrl));
   const kept: Candidate[] = [];
@@ -92,7 +101,7 @@ export function selectCandidates(
     progressed = false;
     for (const [source, list] of bySource) {
       const i = idx.get(source) || 0;
-      if (i >= list.length || i >= (PROMPT_CAPS[source] ?? limit)) continue;
+      if (i >= list.length || i >= (caps[source] ?? limit)) continue;
       idx.set(source, i + 1); take(list[i]); progressed = true;
       if (selected.length >= limit) break;
     }
@@ -134,8 +143,8 @@ async function gatherCandidates(
     sourceErrors,
     candidates: candidates.map((c) => ({
       ...c,
-      signal: c.signal.slice(0, 70),
-      description: c.description.slice(0, 110),
+      signal: c.signal.slice(0, 90),
+      description: c.description.slice(0, 220),
     })),
   };
 }

@@ -166,8 +166,8 @@ app.post("/__preview/curate", async (c) => {
     const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
     return {
       title: str(o.title, 200), url: str(o.url, 500), source: str(o.source, 100),
-      signal: str(o.signal, 70), description: str(o.description, 110),
-      ...(str(o.readmeIntro, 240) ? { readmeIntro: str(o.readmeIntro, 240) } : {}),
+      signal: str(o.signal, 90), description: str(o.description, 220),
+      ...(str(o.readmeIntro, 600) ? { readmeIntro: str(o.readmeIntro, 600) } : {}),
       ...(str(o.install, 220) ? { install: str(o.install, 220) } : {}),
       // Sanitised in the curator (metaFrom) before anything stores it.
       ...(o.meta && typeof o.meta === "object" ? { meta: o.meta as Candidate["meta"] } : {}),

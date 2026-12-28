@@ -98,8 +98,9 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
   assertEq(calls === 2 && model.includes("gpt-oss-120b"), "fallback only after invalid Gemma output");
   assertEq(finds.length >= 8 && finds.length <= 18 && finds[0].featured, "validation filters invented finds");
 }
-// Gemma/GPT-OSS OpenAI-style choices response parses (thinking off
-// extras are sent per model).
+// Gemma/GPT-OSS OpenAI-style choices response parses (thinking-off
+// extras are sent per model — thinking-on timed out in preview,
+// quality-max via rich prompt + review rounds, 28 Dec 2026).
 {
   const candidates = fakeCandidates(15);
   let seenExtras = null;
@@ -114,7 +115,7 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
   } };
   const { finds, model } = await workersAiCurator(ai).curate(candidates, "2026-12-28");
   assertEq(model.includes("gemma-4") && finds.length >= 8, "choices-format gemma response parses");
-  assertEq(seenExtras && seenExtras.enable_thinking === false, "gemma thinking disabled");
+  assertEq(seenExtras && seenExtras.enable_thinking === false, "gemma thinking disabled (latency)");
 }
 // --- Weekly trial pipeline: generation, validation, staleness ---
 import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, FIRST_TRIAL, readTrial, currentTrial, fetchToolInstructions } from "../src/trial.ts";
@@ -261,13 +262,13 @@ import { compositionIssues, backfillFinds, MIN_FINDS, MAX_FINDS, capsFor } from 
 {
   const mk = (title, url, source) => ({ title, url, source, signal: "s", description: "d" });
   const gh = Array.from({length: 24}, (_, i) => mk(`owner${i}/repo${i}`, `https://github.com/owner${i}/repo${i}`, "github.com"));
-  const hn = Array.from({length: 10}, (_, i) => mk(`Headline${i} topic${i} release${i}`, `https://news.example/${i}`, "news.ycombinator.com"));
-  const dev = Array.from({length: 8}, (_, i) => mk(`Essay${i} subject${i} notes${i}`, `https://dev.to/x/${i}`, "dev.to"));
+  const hn = Array.from({length: 14}, (_, i) => mk(`Headline${i} topic${i} release${i}`, `https://news.example/${i}`, "news.ycombinator.com"));
+  const dev = Array.from({length: 12}, (_, i) => mk(`Essay${i} subject${i} notes${i}`, `https://dev.to/x/${i}`, "dev.to"));
   const hf = Array.from({length: 8}, (_, i) => mk(`org/model-${i}`, `https://huggingface.co/org/model-${i}`, "huggingface.co"));
   const sel = selectCandidates([...gh, ...hn, ...dev, ...hf], new Set(["https://github.com/owner0/repo0"]));
-  assertEq(sel.length === 30, "selection caps prompt at 30");
+  assertEq(sel.length === 48, "selection caps prompt at 48 (quality pool)");
   assertEq(!sel.some((c) => c.url.includes("owner0")), "cross-day URL excluded");
-  assertEq(sel.filter((c) => c.source === "github.com").length <= 14, "github prompt cap");
+  assertEq(sel.filter((c) => c.source === "github.com").length <= 20, "github prompt cap");
   assertEq(sel.filter((c) => c.source === "news.ycombinator.com").length >= 5, "HN represented in prompt");
   assertEq(sel.filter((c) => c.source === "dev.to").length >= 4, "DEV represented in prompt");
   assertEq(sel.filter((c) => c.source === "huggingface.co").length >= 4, "HF represented in prompt");
@@ -338,7 +339,7 @@ import { parseReview, buildReviewPrompt } from "../src/curator.ts";
   const ai = { run: async (model, input) => {
     const prompt = input.messages[0].content;
     if (prompt.includes("You are the editor reviewing")) {
-      assertEq(model.includes("mistral"), "reviewer uses a different-family model");
+      assertEq(model.includes("mistral") || model.includes("gpt-oss-120b"), "reviewers use different-family models");
       return { response: { verdict: "One padded pick.", issues: [{ title: "c9", issue: "weak, drop" }], dropIssues: [] } };
     }
     stage++;
@@ -454,6 +455,7 @@ import { CURATOR_MODELS } from "../src/curator.ts";
 import { TRIAL_MODELS, maybeRefreshTrial } from "../src/trial.ts";
 import {
   PROMPT_BUDGET_CHARS, CURATOR_MAX_TOKENS, REVIEWER_MAX_TOKENS,
+  REVIEWER2_MAX_TOKENS,
   estimateNeurons, projectedRunEstimate, isAllocationError,
 } from "../src/budget.ts";
 {
@@ -464,16 +466,22 @@ import {
   assertEq(TRIAL_MODELS[0].includes("gemma-4") && TRIAL_MODELS[1].includes("gpt-oss-120b"),
     "trial order: gemma primary, gpt-oss fallback");
   // Neuron estimate sanity: gemma curator call far cheaper than fallback.
-  const gemmaCall = estimateNeurons(CURATOR_MODELS[0], 14000, 3000);
-  const fallbackCall = estimateNeurons(CURATOR_MODELS[1], 14000, 3000);
-  assertEq(gemmaCall.estNeurons < 150 && fallbackCall.estNeurons > gemmaCall.estNeurons * 2,
-    "gemma curator call ~114 neurons vs fallback ~316");
-  const projected = projectedRunEstimate(14000);
-  assertEq(projected.typicalNeurons < 600 && projected.worstCaseNeurons < 2000,
-    "projected run fits free allocation with headroom");
+  const gemmaCall = estimateNeurons(CURATOR_MODELS[0], 36000, 2200);
+  const fallbackCall = estimateNeurons(CURATOR_MODELS[1], 36000, 2200);
+  assertEq(gemmaCall.estNeurons < 200 && fallbackCall.estNeurons > gemmaCall.estNeurons * 2,
+    "gemma curator call ~142 neurons vs gpt-oss ~436");
+  const projected = projectedRunEstimate(36000);
+  assertEq(projected.typicalNeurons < 700 && projected.worstCaseNeurons < 2300,
+    "quality-max projected run: typical <700, worst <2300 (retry+trial stay ~5k)");
+  // Worst day arithmetic: worst run + full failed retry + trial
+  // (primary + fallback at caps) inside the ~5,000 envelope.
+  const trialWorst = estimateNeurons(CURATOR_MODELS[0], 9000, 2500).estNeurons
+    + estimateNeurons(CURATOR_MODELS[1], 9000, 2500).estNeurons;
+  assertEq(projected.worstCaseNeurons * 2 + trialWorst <= 5000,
+    "worst day incl. failed retry + trial <= 5000 neurons");
   // Prompt budget holds even with worst-case field lengths on all
-  // 30 candidates (max readme/install/description/signal/meta).
-  const worst = Array.from({ length: 30 }, (_, i) => ({
+  // 48 candidates (max readme/install/description/signal/meta).
+  const worst = Array.from({ length: 48 }, (_, i) => ({
     title: "owner/repo-" + i + "-" + "t".repeat(60),
     url: "https://github.com/owner/repo-" + i + "-" + "u".repeat(60),
     source: ["github.com", "news.ycombinator.com", "dev.to", "huggingface.co"][i % 4],
@@ -485,8 +493,8 @@ import {
   assertEq(worstPrompt.length <= PROMPT_BUDGET_CHARS,
     `prompt budget: ${worstPrompt.length} <= ${PROMPT_BUDGET_CHARS} chars worst case`);
   assertEq(!worstPrompt.includes('"stars"'), "card metadata kept out of curator prompt");
-  // Token caps + reviewer-skip-clean: clean verdict = exactly two
-  // AI calls (curator scout + reviewer), no revision call.
+  // Token caps + reviewer-skip-clean: clean verdicts = exactly
+  // three AI calls (curator + both reviewers), no revision call.
   const candidates = fakeCandidates(15);
   const seen = [];
   const cleanAi = { run: async (model, input) => {
@@ -498,11 +506,13 @@ import {
       hook: "h", why: "w", tryThis: "t", source: c.source, url: c.url })) } };
   } };
   const cleanOut = await workersAiCurator(cleanAi).curate(candidates, "2026-12-25");
-  assertEq(seen.length === 2, "clean reviewer verdict skips revision call");
+  assertEq(seen.length === 3, "clean reviewer verdicts skip revision call");
   assertEq(seen[0].model.includes("gemma-4") && seen[0].maxTokens === CURATOR_MAX_TOKENS,
-    "curator call: gemma with 4500 token cap");
+    "curator call: gemma with 6000 token cap");
   assertEq(seen[1].model.includes("mistral") && seen[1].maxTokens === REVIEWER_MAX_TOKENS,
-    "reviewer call: mistral-small with 1200 token cap");
+    "reviewer call: mistral-small with 2000 token cap");
+  assertEq(seen[2].model.includes("gpt-oss-120b") && seen[2].maxTokens === REVIEWER2_MAX_TOKENS,
+    "second reviewer call: gpt-oss-120b with 2500 token cap");
   assertEq(cleanOut.review.includes("clean") && cleanOut.usage.totalEstNeurons > 0,
     "clean review recorded with neuron estimate");
   // Repair limit: composition issues trigger at most ONE repair.

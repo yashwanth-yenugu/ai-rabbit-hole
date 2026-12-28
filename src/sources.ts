@@ -37,7 +37,7 @@ export function extractReadme(md: string): { readmeIntro?: string; install?: str
         t.startsWith("<") || t.startsWith("|") || t.startsWith(">") ||
         /^[-=*_]{3,}$/.test(t)) continue;
     intro.push(t.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, ""));
-    if (intro.join(" ").length > 220) break;
+    if (intro.join(" ").length > 520) break;
   }
   let install: string | undefined;
   const blocks = md.match(/```[^\n]*\n([\s\S]*?)```/g) || [];
@@ -51,7 +51,7 @@ export function extractReadme(md: string): { readmeIntro?: string; install?: str
     if (line) install = line.replace(/^\$\s*/, "").slice(0, 220);
   }
   return {
-    ...(intro.length ? { readmeIntro: intro.join(" ").slice(0, 240) } : {}),
+    ...(intro.length ? { readmeIntro: intro.join(" ").slice(0, 600) } : {}),
     ...(install ? { install } : {}),
   };
 }
@@ -96,8 +96,8 @@ const githubSource: CandidateSource = {
     }
     const seen = new Set<string>();
     const deduped = out.filter((c) => !seen.has(c.url) && seen.add(c.url));
-    const spread = deduped.filter((_, i) => i % Math.ceil(deduped.length / 14 || 1) === 0).slice(0, 14);
-    await enrich(spread, (c) => `https://raw.githubusercontent.com/${c.title}/HEAD/README.md`, 14);
+    const spread = deduped.filter((_, i) => i % Math.ceil(deduped.length / 24 || 1) === 0).slice(0, 24);
+    await enrich(spread, (c) => `https://raw.githubusercontent.com/${c.title}/HEAD/README.md`, 24);
     return deduped;
   },
 };
@@ -136,7 +136,7 @@ const huggingFaceSource: CandidateSource = {
         },
       };
     });
-    return enrich(models, (c) => `https://huggingface.co/${c.title}/raw/main/README.md`, 8);
+    return enrich(models, (c) => `https://huggingface.co/${c.title}/raw/main/README.md`, 12);
   },
 };
 
