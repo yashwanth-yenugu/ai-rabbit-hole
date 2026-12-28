@@ -12,6 +12,7 @@ import type { Context } from "hono";
 import { archivePage, dropPage, errorPage, notFoundPage, page, statusPage } from "./render";
 import { isValidIsoDate } from "./dates";
 import { pipelineStatus } from "./status";
+import { FEED_LIMIT, atomFeed, feedEtag } from "./feed";
 import { refresh, selectCandidates } from "./refresh";
 import { BANNED_FILLER, buildPrompt, compositionIssues, workersAiCurator } from "./curator";
 import { isAllocationError, projectedRunEstimate } from "./budget";
@@ -143,6 +144,25 @@ app.get("/api/status", async (c) => {
   c.header("access-control-allow-origin", "*");
   c.header("cache-control", "public, max-age=60");
   return c.json(await currentStatus(c.env));
+});
+
+// Atom feed (Day 7): one entry per published drop, newest first,
+// for feed readers. Linked from every page's head (autodiscovery)
+// and footer. Conditional requests get a 304 until the next drop
+// lands, so hourly polling costs readers and KV almost nothing.
+app.get("/feed.xml", async (c) => {
+  const drops = await kvStore(c.env.RABBIT_HOLE).recent(FEED_LIMIT);
+  const body = atomFeed(drops);
+  const etag = feedEtag(body);
+  c.header("content-type", "application/atom+xml; charset=utf-8");
+  c.header("cache-control", "public, max-age=3600");
+  c.header("etag", etag);
+  c.header("x-content-type-options", "nosniff");
+  const ifNoneMatch = c.req.header("if-none-match");
+  if (ifNoneMatch && ifNoneMatch.split(",").map((v) => v.trim()).includes(etag)) {
+    return c.body(null, 304);
+  }
+  return c.body(body);
 });
 
 // Local-only curation dry run: proves today's gathering/selection/

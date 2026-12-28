@@ -149,6 +149,10 @@ export interface DropStore {
   byDate(isoDate: string): Promise<Drop | null>;
   // Every published drop as an archive summary, newest first.
   archive(): Promise<DropSummary[]>;
+  // The newest `limit` published drops in full, newest first —
+  // the Atom feed's source. Corrupt/absent days are skipped, and
+  // the seed fallback is never included (it is not published).
+  recent(limit: number): Promise<Drop[]>;
   // URLs published in the `days` drops before `todayIso` (cross-day
   // dedupe: a find never repeats within a week).
   recentUrls(todayIso: string, days: number): Promise<Set<string>>;

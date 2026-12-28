@@ -122,10 +122,20 @@ verdict stay in `/health` only; they never reach the public page.
 Runs from before Day 6 were not retained beyond the single
 last-run record, which `/status` shows until new runs accumulate.
 
+**Atom feed (roadmap Day 7).** `/feed.xml` serves the newest 20
+published drops as Atom, one entry per morning (not one per find,
+so readers are not flooded), each entry linking to that day's
+permalink and carrying every find's summary, category and install
+command. Entry times come from the drop's stored generation time;
+older drops without one are dated to their IST day. The seed
+fallback never appears. Every page autodiscovers the feed in its
+`<head>` and links it in the footer; conditional requests
+(`If-None-Match`) get a 304 until the next drop lands.
+
 Routes: `/` (page), `/drops` (archive index),
 `/drops/YYYY-MM-DD` (drop permalink), `/status` (pipeline status),
-`/api/finds` (JSON), `/api/status` (JSON), `/health` (JSON),
-www -> apex 301.
+`/feed.xml` (Atom), `/api/finds` (JSON), `/api/status` (JSON),
+`/health` (JSON), www -> apex 301.
 
 ## Workers AI neuron budget (free allocation, no paid plan)
 
@@ -244,6 +254,8 @@ src/store.ts     KV drop-store adapter (owns key naming, archive
 src/dates.ts     IST date helpers
 src/status.ts    public pipeline status: sanitised run view, next
                  scheduled run, honest headline derivation
+src/feed.ts      Atom feed builder: one entry per published drop,
+                 XML escaping, safe links, ETag
 src/render.ts    server-rendered public pages (home hero, archive
                  index, drop permalinks, pipeline status) sharing one
                  shell, filterable find cards, trial demo templates,

@@ -25,6 +25,7 @@ const fakeStore = () => {
     archive: async () => (drop
       ? [{ isoDate: drop.isoDate, date: drop.date, finds: drop.finds.length }]
       : []),
+    recent: async (limit) => (drop ? [drop].slice(0, limit) : []),
     recentUrls: async () => new Set(),
     publish: async (d) => { drop = d; },
     recordStatus: async (s) => { status = s; runs.unshift(s); },
@@ -968,6 +969,106 @@ import { statusPage } from "../src/render.ts";
     "empty history states itself plainly");
 }
 
+// --- Day 7: Atom feed from stored drops ---
+import { atomFeed, feedEtag, FEED_LIMIT } from "../src/feed.ts";
+{
+  const mkFind = (title, extra = {}) => ({
+    category: "Dev tool", title, hook: "Hook & <angle>.", why: "Why it matters.",
+    tryThis: "Run it.", source: "github.com",
+    url: "https://example.com/" + encodeURIComponent(title), ...extra,
+  });
+  const drops = [
+    { isoDate: "2026-12-26", date: "26 December 2026",
+      generatedAt: "2026-12-26T03:21:00.000Z",
+      finds: [mkFind("acme/<script>kit", { featured: true, install: "npm i acme" }),
+        mkFind("Second & Co", { category: "Read" })] },
+    { isoDate: "2026-12-24", date: "24 December 2026",
+      finds: [mkFind("Older pick", { featured: true })] },
+    // Seed fallback and a duplicate day must never reach the feed.
+    { isoDate: "2026-12-22", date: "22 December 2026", seed: true,
+      finds: [mkFind("Seed pick")] },
+    { isoDate: "2026-12-26", date: "26 December 2026",
+      finds: [mkFind("Duplicate day")] },
+  ];
+  const feed = atomFeed(drops, new Date("2026-12-28T05:00:00Z"));
+  assertEq(feed.startsWith('<?xml version="1.0" encoding="utf-8"?>')
+    && feed.includes('<feed xmlns="http://www.w3.org/2005/Atom">')
+    && feed.includes('<link rel="self" type="application/atom+xml" href="https://futurevest.online/feed.xml"/>'),
+    "feed is Atom with a self link");
+  assertEq((feed.match(/<entry>/g) || []).length === 2
+    && feed.indexOf("/drops/2026-12-26") < feed.indexOf("/drops/2026-12-24")
+    && !feed.includes("Seed pick") && !feed.includes("Duplicate day"),
+    "one entry per published drop, newest first, seed excluded");
+  assertEq(feed.includes("<title>AI finds — 26 December 2026</title>")
+    && feed.includes("<id>https://futurevest.online/drops/2026-12-26</id>")
+    && feed.includes("2 AI finds for 26 December 2026. Start here: acme/&lt;script&gt;kit."),
+    "entry title, stable id and summary name the drop and its pick");
+  // Content is type="html": the inner HTML is escaped once for XML
+  // on top of the find text's own escaping, so a reader decodes
+  // exactly one layer and renders the other.
+  assertEq(!feed.includes("<script>kit") && feed.includes("Hook &amp;amp; &amp;lt;angle&amp;gt;.")
+    && feed.includes("Second &amp;amp; Co"),
+    "find text is XML-escaped everywhere, content included");
+  assertEq(feed.includes("<published>2026-12-26T03:21:00.000Z</published>")
+    && feed.includes("<published>2026-12-24T00:00:00+05:30</published>")
+    && feed.includes("<updated>2026-12-26T03:21:00.000Z</updated>"),
+    "entry times use generatedAt, else the IST day itself");
+  assertEq(feed.includes('<category term="Dev tool"/>')
+    && feed.includes('<category term="Read"/>')
+    && feed.includes("npm i acme"),
+    "categories and install command carried into the entry");
+
+  // Hostile/malformed stored content cannot break the XML: control
+  // characters are stripped and non-web URLs render as plain text.
+  const hostile = atomFeed([{ isoDate: "2026-12-27", date: "27 December 2026",
+    finds: [mkFind("Bad\u0001title", { url: "javascript:alert(1)" }),
+      mkFind("Quote \"test\"", { url: "https://example.com/?a=\"b\"" })] }]);
+  assertEq(!hostile.includes("\u0001") && !hostile.includes("javascript:")
+    && hostile.includes("Badtitle"),
+    "control characters stripped, javascript: URL never linked");
+  assertEq(hostile.includes("https://example.com/?a=%22b%22"),
+    "web URL normalised before it reaches an attribute");
+
+  // Empty archive: still a valid feed, dated now, no entries.
+  const empty = atomFeed([], new Date("2026-12-28T05:00:00Z"));
+  assertEq(empty.includes("<updated>2026-12-28T05:00:00.000Z</updated>")
+    && !empty.includes("<entry>"),
+    "empty feed is valid with no entries");
+
+  // The feed caps at FEED_LIMIT entries however much it is handed.
+  const many = Array.from({ length: FEED_LIMIT + 5 }, (_, i) => ({
+    isoDate: `2026-11-${String(i + 1).padStart(2, "0")}`,
+    date: `${i + 1} November 2026`, finds: [mkFind("Pick " + i)],
+  }));
+  assertEq((atomFeed(many).match(/<entry>/g) || []).length === FEED_LIMIT,
+    "feed caps at FEED_LIMIT entries");
+  assertEq(feedEtag(feed) === feedEtag(feed) && feedEtag(feed) !== feedEtag(empty),
+    "etag is stable per body and differs across bodies");
+
+  // Store: recent() returns full drops newest-first, capped, and
+  // skips a corrupt day instead of failing the whole feed.
+  const map = new Map();
+  for (const iso of ["2026-12-23", "2026-12-24", "2026-12-26"]) {
+    map.set("drop:" + iso, JSON.stringify({
+      isoDate: iso, date: iso, finds: [mkFind("Pick " + iso)],
+    }));
+  }
+  map.set("drop:2026-12-25", "{not json");
+  map.set("drop:latest", map.get("drop:2026-12-26"));
+  const feedStore = kvStore({
+    get: async (k) => map.get(k) ?? null,
+    put: async (k, v) => { map.set(k, v); },
+    list: async ({ prefix }) => ({
+      keys: [...map.keys()].filter((k) => k.startsWith(prefix)).sort()
+        .map((name) => ({ name })),
+      list_complete: true, cursor: "",
+    }),
+  });
+  assertEq((await feedStore.recent(2)).map((d) => d.isoDate).join() === "2026-12-26,2026-12-24",
+    "recent returns newest full drops, capped, corrupt day skipped");
+  assertEq((await feedStore.recent(0)).length === 0, "recent(0) is empty");
+}
+
 console.log("INTERFACE TESTS PASSED");
 
 
@@ -1098,6 +1199,26 @@ assert(statusSlash.status === 301
   "status trailing slash redirects to canonical");
 assert(html.includes('href="/status">Pipeline status</a>'),
   "home footer links to pipeline status");
+// Atom feed routes against the drop the scheduled run published.
+const feedRes = await worker.fetch(new Request("https://futurevest.online/feed.xml"), env);
+const feedXml = await feedRes.text();
+assert(feedRes.status === 200
+  && feedRes.headers.get("content-type") === "application/atom+xml; charset=utf-8"
+  && feedRes.headers.get("cache-control") === "public, max-age=3600"
+  && feedRes.headers.get("etag"),
+  "feed serves Atom with cache and etag headers");
+assert(feedXml.includes(`<id>https://futurevest.online/drops/${drop.isoDate}</id>`)
+  && feedXml.includes(drop.finds[0].title)
+  && (feedXml.match(/<entry>/g) || []).length === 1,
+  "feed carries one entry for the published drop");
+const feedCached = await worker.fetch(new Request("https://futurevest.online/feed.xml",
+  { headers: { "if-none-match": feedRes.headers.get("etag") } }), env);
+assert(feedCached.status === 304 && (await feedCached.text()) === "",
+  "conditional feed request gets a 304 until the next drop");
+assert(html.includes('<link rel="alternate" type="application/atom+xml"')
+  && html.includes('href="https://futurevest.online/feed.xml">')
+  && html.includes('href="/feed.xml">Atom feed</a>'),
+  "home head autodiscovers the feed and footer links to it");
 // Preview dry run is local-only: 404 without the .dev.vars flag
 // (production shape), and with the flag it curates without publishing.
 const previewBody = JSON.stringify({ candidates: fakeCandidates(15), excludeUrls: [], isoDate: "2026-12-25" });

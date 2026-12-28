@@ -670,6 +670,7 @@ function shell(opts: {
 <meta property="og:type" content="website">
 <meta property="og:url" content="${esc(opts.canonical)}">
 <link rel="canonical" href="${esc(opts.canonical)}">
+<link rel="alternate" type="application/atom+xml" title="Future Vest — The AI Rabbit Hole (daily drop)" href="https://futurevest.online/feed.xml">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='32' y='44' font-family='sans-serif' font-size='36' font-weight='700' fill='white' text-anchor='middle'%3EF%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -691,7 +692,7 @@ ${opts.body}
 
 <footer>
   <div class="wrap">
-    <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date. <a href="/status">Pipeline status</a></p>
+    <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date. <a href="/status">Pipeline status</a> · <a href="/feed.xml">Atom feed</a></p>
   </div>
 </footer>
 

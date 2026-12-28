@@ -182,40 +182,52 @@ export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
     } catch { /* cache only: the archive rebuilds from drops */ }
   }
 
+  async function byDate(isoDate: string): Promise<Drop | null> {
+    if (!kv || !isValidIsoDate(isoDate)) return null;
+    const dated = parseDrop(await kv.get("drop:" + isoDate, { cacheTtl: 3600 }), isoDate);
+    if (dated) return dated;
+    const newest = await latest();
+    return newest && newest.isoDate === isoDate ? newest : null;
+  }
+
+  async function archive(): Promise<DropSummary[]> {
+    if (!kv) return [];
+    const [dated, cached, newest] = await Promise.all([
+      datedIsoDates().catch(() => null),
+      kv.get(INDEX_KEY).then(parseIndex).catch(() => null),
+      latest().catch(() => null),
+    ]);
+    // The cached index is trusted only while it names exactly the
+    // days KV holds (dated keys plus a latest-only restore); any
+    // drift — first run, a manual restore, a corrupt cache —
+    // rebuilds it from the drops and re-caches it.
+    if (dated && cached) {
+      const expected = new Set(dated);
+      if (newest) expected.add(newest.isoDate);
+      if (cached.length === expected.size &&
+          cached.every((s) => expected.has(s.isoDate))) {
+        return cached;
+      }
+    }
+    if (!dated) return cached ?? (newest ? [summaryOf(newest)] : []);
+    const summaries = await buildArchive(dated, newest);
+    await writeIndex(summaries);
+    return summaries;
+  }
+
   return {
     latest,
+    byDate,
+    archive,
 
-    async byDate(isoDate) {
-      if (!kv || !isValidIsoDate(isoDate)) return null;
-      const dated = parseDrop(await kv.get("drop:" + isoDate, { cacheTtl: 3600 }), isoDate);
-      if (dated) return dated;
-      const newest = await latest();
-      return newest && newest.isoDate === isoDate ? newest : null;
-    },
-
-    async archive() {
-      if (!kv) return [];
-      const [dated, cached, newest] = await Promise.all([
-        datedIsoDates().catch(() => null),
-        kv.get(INDEX_KEY).then(parseIndex).catch(() => null),
-        latest().catch(() => null),
-      ]);
-      // The cached index is trusted only while it names exactly the
-      // days KV holds (dated keys plus a latest-only restore); any
-      // drift — first run, a manual restore, a corrupt cache —
-      // rebuilds it from the drops and re-caches it.
-      if (dated && cached) {
-        const expected = new Set(dated);
-        if (newest) expected.add(newest.isoDate);
-        if (cached.length === expected.size &&
-            cached.every((s) => expected.has(s.isoDate))) {
-          return cached;
-        }
-      }
-      if (!dated) return cached ?? (newest ? [summaryOf(newest)] : []);
-      const summaries = await buildArchive(dated, newest);
-      await writeIndex(summaries);
-      return summaries;
+    // Feed source (Day 7): full drops for the newest archive days.
+    async recent(limit) {
+      if (!kv || limit <= 0) return [];
+      const summaries = await archive();
+      const drops = await Promise.all(
+        summaries.slice(0, limit).map((s) => byDate(s.isoDate).catch(() => null)),
+      );
+      return drops.filter((d): d is Drop => d !== null);
     },
 
     async recentUrls(todayIso, days) {
