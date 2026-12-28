@@ -186,6 +186,12 @@ export interface Trial {
   // no seed/example demo exists anywhere (Yashwanth, 25 Dec 2026).
   demo?: DemoSpec;
   generatedAt: string;
+  // IST Monday (YYYY-MM-DD) of the week this trial belongs to.
+  // Rotation is week-based, not age-based: a trial from last week
+  // is stale on Monday however recently it was generated. Absent
+  // on trials stored before 28 Dec 2026 — those count as stale
+  // once, so they rotate under the week rule instead of lingering.
+  weekOf?: string;
   model?: string;
   seed?: boolean;
   promptVersion?: number;

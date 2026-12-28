@@ -258,7 +258,8 @@ export default {
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     // Daily drop first, then the weekly trial check: generation only
-    // fires when the stored demo is missing or over a week old, so
+    // fires when the stored demo is missing or from a previous
+    // IST week, so
     // the trial rolls weekly with no deploy and no manual work.
     ctx.waitUntil((async () => {
       const status = await refresh(env, event.cron);

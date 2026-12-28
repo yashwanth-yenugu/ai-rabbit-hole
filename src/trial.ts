@@ -22,7 +22,6 @@ import type { DemoSpec, Env, Find, Trial } from "./types";
 // envelope, 28 Dec 2026 — see budget.ts); 4006 aborts immediately.
 export const TRIAL_MODELS = [CURATOR_MODEL, FALLBACK_MODEL];
 const AI_MODELS = TRIAL_MODELS;
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const ATTEMPT_GATE_MS = 6 * 60 * 60 * 1000; // page-load trigger throttle
 const MAX_SPEC_BYTES = 6000;
 // Bump when the demo prompt/template contract changes: stored demos
@@ -55,10 +54,26 @@ export const FIRST_TRIAL: Trial = {
   promptVersion: DEMO_PROMPT_VERSION,
 };
 
+// IST Monday of the week containing `date`, as YYYY-MM-DD. The
+// trial rotates on Mondays (IST), so staleness is week-based: a
+// demo regenerated late last week (e.g. after a prompt-version
+// bump) must not reset the clock and keep last week's tool for
+// another week — that is exactly what happened on 28 Dec 2026,
+// when the v4 regeneration of unslop landed Monday morning and
+// age-based staleness called it fresh until 4 Jan.
+export function istWeekStart(date: Date): string {
+  const ist = new Date(date.getTime() + 5.5 * 60 * 60 * 1000);
+  const dow = ist.getUTCDay(); // 0 Sun .. 6 Sat, in IST wall time
+  const monday = new Date(ist.getTime() - ((dow + 6) % 7) * 24 * 60 * 60 * 1000);
+  return monday.toISOString().slice(0, 10);
+}
+
 export function isStale(trial: Trial | null, now: Date): boolean {
   if (!trial || trial.seed) return true;
   if ((trial.promptVersion ?? 1) < DEMO_PROMPT_VERSION) return true;
-  return now.getTime() - Date.parse(trial.generatedAt) > WEEK_MS;
+  // Legacy trials (stored before weekOf existed) rotate once.
+  if (!trial.weekOf) return true;
+  return trial.weekOf < istWeekStart(now);
 }
 
 // --- Validation: plain text only, capped, no markup or URLs. ---
@@ -229,15 +244,19 @@ export function validateVerdictWhy(raw: unknown): string {
   return s;
 }
 
-function buildPrompt(finds: Find[], previousName: string, firstRun: boolean, instructions = ""): string {
-  const pool = firstRun
-    ? [{ title: FIRST_TRIAL.name, hook: FIRST_TRIAL.what, why: "First weekly trial.", url: FIRST_TRIAL.url }]
+function buildPrompt(
+  finds: Find[], previousName: string,
+  fixed: { title: string; what: string; url: string } | null,
+  instructions = "",
+): string {
+  const pool = fixed
+    ? [{ title: fixed.title, hook: fixed.what, why: "This week's trial.", url: fixed.url }]
     : finds.filter((f) => f.title !== previousName)
         .map((f) => ({ title: f.title, hook: f.hook, why: f.why, url: f.url }));
   return [
     "You build the weekly trial demo for futurevest.online, a personal engineering lab page read by developers following the experiment.",
-    firstRun
-      ? "This week's trial is fixed: heydamir/unslop. Build its demo."
+    fixed
+      ? "This week's trial is fixed: " + fixed.title + ". Build its demo."
       : "Pick ONE find below as this week's trial — the one a visitor can best understand by playing with a tiny interactive demo. Do not pick " + previousName + ".",
     "Design a genuinely interactive mini-demo that shows what the tool does, not a description of it. Choose the demo kind that fits:",
     '- "before-after": slider reveals an after panel. Fields: beforeKicker, beforeTitle, beforeBody, beforeCta, afterKicker, afterTitle, afterBody, afterCta. Best for design/UI tools.',
@@ -330,20 +349,31 @@ export async function generateTrial(deps: TrialDeps): Promise<Trial> {
   if (!deps.ai) throw new Error("AI binding absent");
   const now = (deps.clock ?? (() => new Date()))();
   const previous = await readTrial(deps.kv);
-  // First run, or regenerating the first trial under a newer prompt
-  // version: still unslop, still Yashwanth's verdict.
-  const firstRun = !previous || Boolean(previous.seed)
-    || (previous.name === FIRST_TRIAL.name && (previous.promptVersion ?? 1) < DEMO_PROMPT_VERSION);
+  // First run only when no generated trial exists yet: unslop,
+  // Yashwanth's verdict. A prompt-version regeneration of an
+  // existing trial keeps the same tool ONLY within its own week;
+  // once the week has turned (or the stored trial predates
+  // weekOf), generation picks a new tool — never rebuilds last
+  // week's and resets its clock.
+  const firstRun = !previous || Boolean(previous.seed);
+  const sameWeekRegen = !firstRun && previous!.weekOf === istWeekStart(now);
   const finds = await deps.finds();
   // Pick before generating so we can fetch that tool's own
   // instructions first: featured find, else first non-repeat.
   const picked = firstRun
     ? { title: FIRST_TRIAL.name, url: FIRST_TRIAL.url }
-    : finds.find((f) => f.featured && f.title !== previous?.name)
-      ?? finds.find((f) => f.title !== previous?.name);
+    : sameWeekRegen
+      ? { title: previous!.name, url: previous!.url }
+      : finds.find((f) => f.featured && f.title !== previous?.name)
+        ?? finds.find((f) => f.title !== previous?.name);
   if (!picked) throw new Error("no find available for trial");
   const instructions = await fetchToolInstructions(picked.url, deps.fetcher);
-  const prompt = buildPrompt(finds, previous?.name ?? "", firstRun, instructions);
+  const fixed = firstRun
+    ? { title: FIRST_TRIAL.name, what: FIRST_TRIAL.what, url: FIRST_TRIAL.url }
+    : sameWeekRegen
+      ? { title: previous!.name, what: previous!.what, url: previous!.url }
+      : null;
+  const prompt = buildPrompt(finds, previous?.name ?? "", fixed, instructions);
   const failures: string[] = [];
   for (const model of AI_MODELS) {
     try {
@@ -362,13 +392,16 @@ export async function generateTrial(deps: TrialDeps): Promise<Trial> {
         url: match.url,
         what: clean(parsed.what, 180),
         verdict: firstRun ? FIRST_TRIAL.verdict
+          : sameWeekRegen ? previous!.verdict
           : verdicts.includes(parsed.verdict as string) ? String(parsed.verdict) : "Try it",
-        verdictBy: firstRun ? "yashwanth" : "workers-ai",
+        verdictBy: firstRun ? "yashwanth"
+          : sameWeekRegen ? previous!.verdictBy : "workers-ai",
         verdictWhy: validateVerdictWhy(parsed.verdictWhy),
         demo,
         promptVersion: DEMO_PROMPT_VERSION,
         instructionsSource: instructions ? "tool-instructions" : "listing-only",
         generatedAt: now.toISOString(),
+        weekOf: istWeekStart(now),
         model,
       };
       await deps.kv.put("trial:latest", JSON.stringify(trial));

@@ -119,7 +119,7 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
   assertEq(seenExtras && seenExtras.enable_thinking === false, "gemma thinking disabled (latency)");
 }
 // --- Weekly trial pipeline: generation, validation, staleness ---
-import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, FIRST_TRIAL, readTrial, currentTrial, fetchToolInstructions } from "../src/trial.ts";
+import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, istWeekStart, FIRST_TRIAL, readTrial, currentTrial, fetchToolInstructions } from "../src/trial.ts";
 {
   // Malicious / oversized / malformed specs are rejected.
   const bad = [
@@ -137,8 +137,16 @@ import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, FIRST_TRI
   // Staleness: seed/missing/fresh/old.
   assertEq(isStale(null, new Date()), "missing trial stale");
   assertEq(isStale(FIRST_TRIAL, new Date()), "seed trial stale (triggers first AI demo)");
-  assertEq(!isStale({ ...FIRST_TRIAL, seed: false, generatedAt: new Date().toISOString() }, new Date()), "fresh trial not stale");
-  assertEq(isStale({ ...FIRST_TRIAL, seed: false, generatedAt: "2026-12-01T00:00:00Z" }, new Date("2026-12-23T00:00:00Z")), "old trial stale");
+  assertEq(!isStale({ ...FIRST_TRIAL, seed: false, weekOf: istWeekStart(new Date()), generatedAt: new Date().toISOString() }, new Date()), "fresh trial not stale");
+  assertEq(isStale({ ...FIRST_TRIAL, seed: false, weekOf: "2026-11-30", generatedAt: "2026-12-01T00:00:00Z" }, new Date("2026-12-23T00:00:00Z")), "old trial stale");
+  // Week-based rotation (28 Dec 2026 regression): a demo generated
+  // Sunday is stale Monday, however young; legacy trials without
+  // weekOf rotate once even if generated today.
+  assertEq(istWeekStart(new Date("2026-12-28T04:20:24Z")) === "2026-12-28", "Monday IST week start");
+  assertEq(istWeekStart(new Date("2026-12-27T10:00:00Z")) === "2026-12-21", "Sunday belongs to previous week");
+  assertEq(isStale({ ...FIRST_TRIAL, seed: false, weekOf: "2026-12-21", generatedAt: "2026-12-27T10:00:00Z" }, new Date("2026-12-28T04:00:00Z")), "last week's trial stale on Monday");
+  assertEq(!isStale({ ...FIRST_TRIAL, seed: false, weekOf: "2026-12-28", generatedAt: "2026-12-28T04:20:24Z" }, new Date("2026-12-28T17:29:00Z")), "this week's trial fresh");
+  assertEq(isStale({ ...FIRST_TRIAL, seed: false, generatedAt: "2026-12-28T04:20:24Z" }, new Date("2026-12-28T17:29:00Z")), "legacy trial without weekOf rotates once");
   // Prompt-version bump makes a fresh-but-old-prompt demo stale.
   assertEq(isStale({ ...FIRST_TRIAL, seed: false, promptVersion: 1, generatedAt: new Date().toISOString() }, new Date()), "old prompt-version trial stale");
   // Serving: stale generated demo keeps serving (never seed once a
@@ -214,6 +222,21 @@ import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, FIRST_TRI
   try { await generateTrial({ ai: badAi, kv: fakeKv, finds: async () => [{ title: "x", url: "https://example.com", hook: "h", why: "w" }] }); } catch { threw = true; }
   assertEq(threw, "garbage generation throws");
   assertEq((await readTrial(fakeKv)).name === "heydamir/unslop", "previous trial survives failed generation");
+  // New week (and legacy no-weekOf): generation picks a NEW tool,
+  // never rebuilds last week's (28 Dec 2026 regression).
+  const legacy = { ...stored }; delete legacy.weekOf;
+  kvMap.set("trial:latest", JSON.stringify(legacy));
+  const monday = new Date("2026-12-28T04:00:00Z"); // Mon 09:30 IST
+  const rotated = await generateTrial({ ai: fakeAi, kv: fakeKv, clock: () => monday,
+    fetcher: async () => ({ ok: false, text: async () => "" }),
+    finds: async () => [
+      { title: "heydamir/unslop", url: "https://github.com/heydamir/unslop", hook: "h", why: "w", featured: true },
+      { title: "acme/newtool", url: "https://example.com/newtool", hook: "h", why: "w" },
+    ] });
+  assertEq(rotated.name === "acme/newtool" && rotated.weekOf === "2026-12-28"
+    && rotated.verdictBy === "workers-ai",
+    "new-week generation rotates to a new tool with weekOf set");
+  assertEq(!isStale(rotated, monday), "rotated trial fresh in its week");
 }
 
 // --- Day 1: categorization, filler ban, README grounding ---
