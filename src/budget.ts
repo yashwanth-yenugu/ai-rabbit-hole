@@ -12,16 +12,32 @@
 // later retry may succeed the same day; a fresh 4006 re-arms it.
 //
 // Neuron rates per million tokens (Cloudflare Workers AI pricing,
-// verified 2026-12-24). Estimates use chars/4 as the token proxy.
+// verified 2026-12-28). Estimates use chars/4 as the token proxy.
 export const DAILY_FREE_NEURONS = 10_000;
 
-export const SCOUT_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
-export const LLAMA70_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+// Model choice surveyed 2026-12-28 against the full Workers AI
+// text-generation catalogue (27 current models; paid-only and
+// deprecated excluded): Gemma 4 26B A4B is the cheapest strong
+// curator (9,091/27,273 neurons per M tokens, thinking off),
+// GPT-OSS-120B the fallback (newer and far cheaper output than the
+// old Llama 3.3 70B), Mistral Small stays reviewer — GLM-4.7-Flash
+// and GPT-OSS-20B reviewers hallucinated category rules in preview.
+export const CURATOR_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+export const FALLBACK_MODEL = "@cf/openai/gpt-oss-120b";
 export const REVIEWER_MODEL = "@cf/mistralai/mistral-small-3.1-24b-instruct";
 
+// Per-model request extras: thinking/reasoning off (or lowest) so
+// output tokens are spent on the answer, not hidden reasoning.
+export const modelExtras = (model: string): Record<string, unknown> =>
+  model === CURATOR_MODEL
+    ? { chat_template_kwargs: { enable_thinking: false } }
+    : model === FALLBACK_MODEL
+      ? { reasoning_effort: "low" }
+      : {};
+
 export const NEURON_RATES: Record<string, { input: number; output: number }> = {
-  [LLAMA70_MODEL]: { input: 26_668, output: 204_805 },
-  [SCOUT_MODEL]: { input: 24_545, output: 77_273 },
+  [CURATOR_MODEL]: { input: 9_091, output: 27_273 },
+  [FALLBACK_MODEL]: { input: 31_818, output: 68_182 },
   [REVIEWER_MODEL]: { input: 31_876, output: 50_488 },
   "@cf/mistralai/mistral-7b-instruct-v0.2-lora": { input: 10_000, output: 17_300 },
 };
@@ -45,7 +61,7 @@ export interface AiCallEstimate {
 export function estimateNeurons(
   model: string, promptChars: number, outputTokens: number,
 ): AiCallEstimate & { role: string } {
-  const rate = NEURON_RATES[model] ?? NEURON_RATES[SCOUT_MODEL];
+  const rate = NEURON_RATES[model] ?? NEURON_RATES[CURATOR_MODEL];
   const estInputTokens = Math.ceil(promptChars / 4);
   return {
     role: "",
@@ -61,17 +77,17 @@ export function estimateNeurons(
 
 // Projected cost of a preview/curation run before spending anything:
 // typical = curator + reviewer (clean verdict, no revision);
-// worstCase = every cap maxed on the Scout path (curator + one
-// repair + reviewer + revision). The 70B fallback path is bounded
+// worstCase = every cap maxed on the Gemma path (curator + one
+// repair + reviewer + revision). The fallback path is bounded
 // separately in the README table.
 export function projectedRunEstimate(promptChars: number) {
-  const curator = estimateNeurons(SCOUT_MODEL, promptChars, 3_000);
+  const curator = estimateNeurons(CURATOR_MODEL, promptChars, 3_000);
   const reviewer = estimateNeurons(REVIEWER_MODEL, 6_900, 600);
   const worst = [
-    estimateNeurons(SCOUT_MODEL, promptChars, CURATOR_MAX_TOKENS),
-    estimateNeurons(SCOUT_MODEL, promptChars + 1_500, CURATOR_MAX_TOKENS),
+    estimateNeurons(CURATOR_MODEL, promptChars, CURATOR_MAX_TOKENS),
+    estimateNeurons(CURATOR_MODEL, promptChars + 1_500, CURATOR_MAX_TOKENS),
     estimateNeurons(REVIEWER_MODEL, 6_900, REVIEWER_MAX_TOKENS),
-    estimateNeurons(SCOUT_MODEL, promptChars + 5_000, CURATOR_MAX_TOKENS),
+    estimateNeurons(CURATOR_MODEL, promptChars + 5_000, CURATOR_MAX_TOKENS),
   ].reduce((sum, c) => sum + c.estNeurons, 0);
   return {
     dailyFreeNeurons: DAILY_FREE_NEURONS,

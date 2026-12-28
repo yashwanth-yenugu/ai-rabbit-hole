@@ -95,8 +95,26 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
     },
   };
   const { finds, model } = await workersAiCurator(ai).curate(candidates, "2026-12-24");
-  assertEq(calls === 2 && model.includes("llama-3.3-70b"), "70B fallback only after invalid Scout output");
+  assertEq(calls === 2 && model.includes("gpt-oss-120b"), "fallback only after invalid Gemma output");
   assertEq(finds.length >= 8 && finds.length <= 18 && finds[0].featured, "validation filters invented finds");
+}
+// Gemma/GPT-OSS OpenAI-style choices response parses (thinking off
+// extras are sent per model).
+{
+  const candidates = fakeCandidates(15);
+  let seenExtras = null;
+  const ai = { run: async (model, input) => {
+    if (input.messages[0].content.includes("You are the editor reviewing"))
+      return { response: { verdict: "Clean.", issues: [], dropIssues: [] } };
+    seenExtras = input.chat_template_kwargs;
+    const finds = candidates.slice(0, 10).map((c, i) => ({
+      category: ["Skill", "Plugin", "Fun", "Dev tool"][i % 4], title: c.title,
+      hook: "h", why: "w", tryThis: "t", source: c.source, url: c.url }));
+    return { choices: [{ message: { content: JSON.stringify({ finds }) } }] };
+  } };
+  const { finds, model } = await workersAiCurator(ai).curate(candidates, "2026-12-28");
+  assertEq(model.includes("gemma-4") && finds.length >= 8, "choices-format gemma response parses");
+  assertEq(seenExtras && seenExtras.enable_thinking === false, "gemma thinking disabled");
 }
 // --- Weekly trial pipeline: generation, validation, staleness ---
 import { generateTrial, validateDemoSpec, validateVerdictWhy, isStale, FIRST_TRIAL, readTrial, currentTrial, fetchToolInstructions } from "../src/trial.ts";
@@ -439,16 +457,17 @@ import {
   estimateNeurons, projectedRunEstimate, isAllocationError,
 } from "../src/budget.ts";
 {
-  // Scout primary everywhere; 70B only as fallback.
-  assertEq(CURATOR_MODELS[0].includes("scout") && CURATOR_MODELS[1].includes("llama-3.3-70b"),
-    "curator order: scout primary, 70B fallback");
-  assertEq(TRIAL_MODELS[0].includes("scout") && TRIAL_MODELS[1].includes("llama-3.3-70b"),
-    "trial order: scout primary, 70B fallback");
-  // Neuron estimate sanity: scout curator call far cheaper than 70B.
-  const scoutCall = estimateNeurons(CURATOR_MODELS[0], 14000, 3000);
-  const b70Call = estimateNeurons(CURATOR_MODELS[1], 14000, 3000);
-  assertEq(scoutCall.estNeurons < 400 && b70Call.estNeurons > scoutCall.estNeurons * 2,
-    "scout curator call ~318 neurons vs 70B ~708");
+  // Gemma 4 primary everywhere; GPT-OSS-120B only as fallback
+  // (full-catalogue survey 28 Dec 2026).
+  assertEq(CURATOR_MODELS[0].includes("gemma-4") && CURATOR_MODELS[1].includes("gpt-oss-120b"),
+    "curator order: gemma primary, gpt-oss fallback");
+  assertEq(TRIAL_MODELS[0].includes("gemma-4") && TRIAL_MODELS[1].includes("gpt-oss-120b"),
+    "trial order: gemma primary, gpt-oss fallback");
+  // Neuron estimate sanity: gemma curator call far cheaper than fallback.
+  const gemmaCall = estimateNeurons(CURATOR_MODELS[0], 14000, 3000);
+  const fallbackCall = estimateNeurons(CURATOR_MODELS[1], 14000, 3000);
+  assertEq(gemmaCall.estNeurons < 150 && fallbackCall.estNeurons > gemmaCall.estNeurons * 2,
+    "gemma curator call ~114 neurons vs fallback ~316");
   const projected = projectedRunEstimate(14000);
   assertEq(projected.typicalNeurons < 600 && projected.worstCaseNeurons < 2000,
     "projected run fits free allocation with headroom");
@@ -480,8 +499,8 @@ import {
   } };
   const cleanOut = await workersAiCurator(cleanAi).curate(candidates, "2026-12-25");
   assertEq(seen.length === 2, "clean reviewer verdict skips revision call");
-  assertEq(seen[0].model.includes("scout") && seen[0].maxTokens === CURATOR_MAX_TOKENS,
-    "curator call: scout with 4500 token cap");
+  assertEq(seen[0].model.includes("gemma-4") && seen[0].maxTokens === CURATOR_MAX_TOKENS,
+    "curator call: gemma with 4500 token cap");
   assertEq(seen[1].model.includes("mistral") && seen[1].maxTokens === REVIEWER_MAX_TOKENS,
     "reviewer call: mistral-small with 1200 token cap");
   assertEq(cleanOut.review.includes("clean") && cleanOut.usage.totalEstNeurons > 0,
@@ -505,7 +524,7 @@ import {
     ...fakeCandidates(3, "hn").map((c) => ({ ...c, source: "news.ycombinator.com" }))];
   await workersAiCurator(repairAi).curate(mixed, "2026-12-25").catch(() => null);
   assertEq(curatorCalls <= 2, "at most one repair pass per model attempt");
-  // 4006: curator aborts immediately — no 70B fallback attempt.
+  // 4006: curator aborts immediately — no fallback attempt.
   let allocCalls = 0;
   const allocAi = { run: async () => {
     allocCalls++;

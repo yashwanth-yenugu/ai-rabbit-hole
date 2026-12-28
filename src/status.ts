@@ -40,6 +40,8 @@ export function formatIst(iso: string | Date): string {
 }
 
 const MODEL_LABELS: Record<string, string> = {
+  "@cf/google/gemma-4-26b-a4b-it": "Gemma 4 26B A4B",
+  "@cf/openai/gpt-oss-120b": "GPT-OSS-120B",
   "@cf/meta/llama-4-scout-17b-16e-instruct": "Llama 4 Scout 17B",
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast": "Llama 3.3 70B",
   "@cf/mistralai/mistral-small-3.1-24b-instruct": "Mistral Small 3.1",

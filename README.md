@@ -38,7 +38,7 @@ handler gathers candidates from public sources (GitHub search for
 new ai-agents/mcp/llm repos, Hacker News, Hugging Face trending
 models, DEV), curates a dynamic number of finds (8-18, however many
 candidates earn a slot — no fixed quota) with Workers AI
-(Llama 4 Scout primary; the 70B runs only as fallback when Scout
+(Gemma 4 26B A4B primary, thinking off; GPT-OSS-120B runs only as fallback when Gemma
 returns invalid output — see the neuron budget below), then a reviewer model
 (Mistral Small, a different family) edits the draft and the curator
 revises once — only when the reviewer actually flags issues —
@@ -132,39 +132,42 @@ per day, resetting 00:00 UTC**. Yashwanth chose to fit the free
 allocation rather than enable a paid plan (24 Dec 2026, after
 repeated preview runs exhausted that day's allocation — one daily
 pipeline run never did). Rates below are neurons per million tokens
-(Cloudflare pricing, verified 2026-12-24); estimates use
+(Cloudflare pricing, verified 2026-12-28); estimates use
 chars/4 ≈ tokens. `src/budget.ts` holds the rates and caps.
 
 | Model | Role | Input | Output |
 |---|---|---:|---:|
-| Llama 4 Scout 17B | curator + trial primary | 24,545 | 77,273 |
-| Llama 3.3 70B fp8-fast | fallback on invalid output only | 26,668 | 204,805 |
+| Gemma 4 26B A4B | curator + trial primary (thinking off) | 9,091 | 27,273 |
+| GPT-OSS-120B | fallback on invalid output only (reasoning low) | 31,818 | 68,182 |
 | Mistral Small 3.1 24B | reviewer (different family) | 31,876 | 50,488 |
 
-Scout's output is 2.6x cheaper than the 70B, which is why it is
-primary. Per-call estimates (curator prompt capped at 14,000 chars
+Model choice surveyed 28 Dec 2026 against all 27 current Workers
+AI text-generation models (paid-only and deprecated excluded):
+Gemma 4 is the cheapest strong curator; GLM-4.7-Flash and
+GPT-OSS-20B reviewers hallucinated category rules in preview, so
+Mistral Small stays reviewer. Per-call estimates (curator prompt capped at 14,000 chars
 ≈ 3,500 tokens, output capped at 4,500 tokens; reviewer prompt
 ~6,900 chars, output capped at 1,200):
 
 | Call | Typical | At caps |
 |---|---:|---:|
-| Curator (Scout) | ~318 | ~434 |
+| Curator (Gemma 4) | ~114 | ~155 |
 | Reviewer (Mistral Small) | ~85 | ~116 |
-| Revision (Scout, only if reviewer flags issues) | ~348 | ~464 |
-| Repair (Scout, at most one, composition only) | ~327 | ~443 |
-| 70B fallback curator (invalid Scout output only) | ~708 | ~1,015 |
-| Weekly trial (Scout; 70B fallback ~401) | ~202 | ~202 |
+| Revision (Gemma 4, only if reviewer flags issues) | ~125 | ~166 |
+| Repair (Gemma 4, at most one, composition only) | ~117 | ~158 |
+| GPT-OSS-120B fallback curator (invalid Gemma output only) | ~316 | ~418 |
+| Weekly trial (Gemma 4) | ~90 | ~90 |
 
 Daily totals vs the 10,000 allocation:
 
 - **Typical clean day** (curator + reviewer, revision skipped):
-  **~403 neurons (4%)**.
-- **Typical revision day**: **~751 (8%)**.
-- **Worst Scout path** (every cap maxed, repair + revision):
-  **~1,457 (15%)**.
-- **Pathological worst case** (Scout invalid, full 70B path with
-  repair + revision, plus weekly trial with its own fallback):
-  **~4,241 (42%)** — still comfortable, and cron retries after a
+  **~199 neurons (2%)**.
+- **Typical revision day**: **~324 (3%)**.
+- **Worst Gemma path** (every cap maxed, repair + revision):
+  **~595 (6%)**.
+- **Pathological worst case** (Gemma invalid, full fallback path
+  with repair + revision, plus weekly trial):
+  **~1,600 (16%)** — still comfortable, and cron retries after a
   successful publish are idempotent no-ops.
 
 Guards that keep it there: prompt-size budget enforced in

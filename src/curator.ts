@@ -2,23 +2,24 @@
 // Prompt, model fallback, response parsing and validation against the
 // candidate set all live here, so refresh.ts only sees finds or an error.
 //
-// Neuron budget (24 Dec 2026, free 10,000/day, no paid plan): Scout
-// is the primary curator — its output neurons are 2.6x cheaper than
-// the 70B and quality is adequate for selection/copy. The 70B runs
-// ONLY as fallback when Scout returns empty/invalid output. A 4006
+// Neuron budget (24 Dec 2026, free 10,000/day, no paid plan): Gemma 4 26B A4B
+// is the primary curator (surveyed 28 Dec 2026, cheapest strong
+// model, thinking off). GPT-OSS-120B runs ONLY as fallback when
+// Gemma returns empty/invalid output. A 4006
 // allocation error aborts immediately (no fallback, no repair, no
 // reviewer) so same-day retries cannot triple-spend. See budget.ts.
 import type { Candidate, Category, Curator, Env, Find, FindMeta } from "./types";
 import { displayDate } from "./dates";
 import {
-  AllocationExhaustedError, CURATOR_MAX_TOKENS, LLAMA70_MODEL,
-  PROMPT_BUDGET_CHARS, REVIEWER_MAX_TOKENS, REVIEWER_MODEL, SCOUT_MODEL,
+  AllocationExhaustedError, CURATOR_MAX_TOKENS, CURATOR_MODEL,
+  FALLBACK_MODEL, PROMPT_BUDGET_CHARS, REVIEWER_MAX_TOKENS,
+  REVIEWER_MODEL, modelExtras,
   estimateNeurons, isAllocationError, type AiCallEstimate,
 } from "./budget";
 
-export const CURATOR_MODELS = [SCOUT_MODEL, LLAMA70_MODEL];
+export const CURATOR_MODELS = [CURATOR_MODEL, FALLBACK_MODEL];
 const AI_MODELS = CURATOR_MODELS;
-// Reviewer: different family from the curator (Mistral vs Llama) so
+// Reviewer: different family from the curator (Mistral vs Google) so
 // it is not grading its own homework, mid-size for speed/cost.
 // (REVIEWER_MODEL lives in budget.ts with its neuron rate.)
 const CATEGORIES: Category[] = ["Skill", "Plugin", "Dev tool", "Model", "Read", "Fun"];
@@ -167,7 +168,9 @@ export { buildPrompt };
 
 function parseResponse(out: unknown): unknown {
   // Workers AI may return response as a string or an already-parsed object.
-  const resp = typeof out === "string" ? out : (out as { response?: unknown })?.response;
+  const o = out as { response?: unknown; choices?: { message?: { content?: unknown } }[] };
+  const resp = typeof out === "string" ? out
+    : o?.choices?.[0]?.message?.content ?? o?.response;
   if (resp && typeof resp === "object") return resp;
   const text = String(resp || "");
   if (!text.trim()) throw new Error("empty content");
@@ -448,9 +451,10 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
       ): Promise<unknown> => {
         let out: unknown;
         try {
-          out = await ai.run(model as "@cf/meta/llama-4-scout-17b-16e-instruct", {
+          out = await ai.run(model as "@cf/google/gemma-4-26b-a4b-it", {
             messages: [{ role: "user", content }],
             max_tokens: maxTokens,
+            ...modelExtras(model),
           });
         } catch (err) {
           if (isAllocationError(err)) {
@@ -459,7 +463,9 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
           }
           throw err;
         }
-        const resp = typeof out === "string" ? out : (out as { response?: unknown })?.response;
+        const o = out as { response?: unknown; choices?: { message?: { content?: unknown } }[] };
+  const resp = typeof out === "string" ? out
+    : o?.choices?.[0]?.message?.content ?? o?.response;
         const outputChars = typeof resp === "string" ? resp.length
           : JSON.stringify(resp ?? "").length;
         calls.push({
@@ -475,7 +481,7 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
         };
         try {
           // Empty/invalid output falls through to the next model
-          // (70B only on invalid Scout output); the repair pass is
+          // (fallback only on invalid Gemma output); the repair pass is
           // only for usable-but-unbalanced sets.
           let finds: Find[] | null = await call(prompt);
           // At most ONE repair pass (neuron budget), only for

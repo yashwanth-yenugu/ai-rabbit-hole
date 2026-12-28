@@ -11,14 +11,15 @@
 
 import { currentDrop } from "./store";
 import {
-  AllocationExhaustedError, LLAMA70_MODEL, SCOUT_MODEL, TRIAL_MAX_TOKENS,
+  AllocationExhaustedError, CURATOR_MODEL, FALLBACK_MODEL,
+  TRIAL_MAX_TOKENS, modelExtras,
   allocationDay, allocationExhaustedRecently, isAllocationError,
 } from "./budget";
 import type { DemoSpec, Env, Find, Trial } from "./types";
 
-// Neuron budget: Scout primary (output 2.6x cheaper than the 70B),
-// 70B only as fallback on invalid output; 4006 aborts immediately.
-export const TRIAL_MODELS = [SCOUT_MODEL, LLAMA70_MODEL];
+// Neuron budget: Gemma 4 primary, GPT-OSS-120B only as fallback
+// on invalid output; 4006 aborts immediately.
+export const TRIAL_MODELS = [CURATOR_MODEL, FALLBACK_MODEL];
 const AI_MODELS = TRIAL_MODELS;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const ATTEMPT_GATE_MS = 6 * 60 * 60 * 1000; // page-load trigger throttle
@@ -260,7 +261,9 @@ function buildPrompt(finds: Find[], previousName: string, firstRun: boolean, ins
 }
 
 function parseResponse(out: unknown): Record<string, unknown> {
-  const resp = typeof out === "string" ? out : (out as { response?: unknown })?.response;
+  const o = out as { response?: unknown; choices?: { message?: { content?: unknown } }[] };
+  const resp = typeof out === "string" ? out
+    : o?.choices?.[0]?.message?.content ?? o?.response;
   if (resp && typeof resp === "object") return resp as Record<string, unknown>;
   const text = String(resp || "");
   if (!text.trim()) throw new Error("empty content");
@@ -344,8 +347,9 @@ export async function generateTrial(deps: TrialDeps): Promise<Trial> {
   for (const model of AI_MODELS) {
     try {
       const out: unknown = await deps.ai.run(
-        model as "@cf/meta/llama-4-scout-17b-16e-instruct",
-        { messages: [{ role: "user", content: prompt }], max_tokens: TRIAL_MAX_TOKENS },
+        model as "@cf/google/gemma-4-26b-a4b-it",
+        { messages: [{ role: "user", content: prompt }],
+          max_tokens: TRIAL_MAX_TOKENS, ...modelExtras(model) },
       );
       const parsed = parseResponse(out);
       const demo = validateDemoSpec(parsed.demo);
