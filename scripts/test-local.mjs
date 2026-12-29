@@ -26,6 +26,7 @@ const fakeStore = () => {
       ? [{ isoDate: drop.isoDate, date: drop.date, finds: drop.finds.length }]
       : []),
     recent: async (limit) => (drop ? [drop].slice(0, limit) : []),
+    searchIndex: async () => (drop ? drop.finds.map((find) => ({ isoDate: drop.isoDate, date: drop.date, find })) : []),
     recentUrls: async () => new Set(),
     publish: async (d) => { drop = d; },
     recordStatus: async (s) => { status = s; runs.unshift(s); },
@@ -1092,6 +1093,131 @@ import { atomFeed, feedEtag, FEED_LIMIT } from "../src/feed.ts";
   assertEq((await feedStore.recent(0)).length === 0, "recent(0) is empty");
 }
 
+// --- Day 8: saved finds (localStorage) + archive search ---
+import { searchArchive, SEARCH_RESULT_CAP } from "../src/search.ts";
+import { savedPage } from "../src/render.ts";
+{
+  const mkFind8 = (title, category, source, extra = {}) => ({
+    category, title, hook: "Hook for " + title, why: "Why " + title,
+    tryThis: "Try " + title, source, url: "https://example.com/" + title, ...extra,
+  });
+  const entries = [
+    { isoDate: "2026-12-28", date: "28 December 2026", find: mkFind8("agent-memory", "Skill", "github.com", { featured: true }) },
+    { isoDate: "2026-12-28", date: "28 December 2026", find: mkFind8("memory-ui", "Dev tool", "github.com") },
+    { isoDate: "2026-12-26", date: "26 December 2026", find: mkFind8("agent-reader", "Read", "dev.to") },
+  ];
+  // Keyword: every term must match somewhere in the find's words.
+  const kw = searchArchive(entries, { q: "agent memory", category: "", source: "" });
+  assertEq(kw.active && kw.total === 1 && kw.hits[0].find.title === "agent-memory",
+    "keyword search requires every term");
+  assertEq(searchArchive(entries, { q: "MEMORY", category: "", source: "" }).total === 2,
+    "keyword search is case-insensitive across drops");
+  assertEq(searchArchive(entries, { q: "28 december", category: "", source: "" }).total === 2,
+    "drop date is searchable");
+  // Category/source filters, alone and combined with a keyword.
+  assertEq(searchArchive(entries, { q: "", category: "Read", source: "" }).hits[0].find.title === "agent-reader",
+    "category filter alone searches the archive");
+  assertEq(searchArchive(entries, { q: "memory", category: "", source: "dev.to" }).total === 0,
+    "source filter narrows keyword hits");
+  // Unknown facet values are dropped, never an empty-archive trap.
+  const bogus = searchArchive(entries, { q: "", category: "Nope", source: "nope.example" });
+  assertEq(!bogus.active && bogus.query.category === "" && bogus.query.source === "",
+    "unknown category/source dropped to all");
+  // No query: inactive, no hits, facets still listed with counts.
+  const idle = searchArchive(entries, { q: "  ", category: "", source: "" });
+  assertEq(!idle.active && idle.total === 0
+    && idle.categories.map((c) => c.name + ":" + c.count).join() === "Skill:1,Dev tool:1,Read:1"
+    && idle.sources.map((x) => x.name + ":" + x.count).join() === "dev.to:1,github.com:2",
+    "idle search lists category/source facets with counts");
+  // Newest first, drop order preserved within a day, results capped.
+  const many = Array.from({ length: SEARCH_RESULT_CAP + 5 }, (_, i) => ({
+    isoDate: i < 3 ? "2026-12-29" : "2026-12-20", date: "x",
+    find: mkFind8("bulk-" + i, "Fun", "github.com"),
+  }));
+  const capped = searchArchive(many, { q: "bulk", category: "", source: "" });
+  assertEq(capped.total === SEARCH_RESULT_CAP + 5 && capped.hits.length === SEARCH_RESULT_CAP
+    && capped.hits[0].find.title === "bulk-0" && capped.hits[2].find.title === "bulk-2",
+    "search caps rendered hits, newest drop first, total honest");
+
+  // Store: search index backfills from dated drops, caches, is
+  // maintained by publish, and reconciles a manually added day.
+  const mkDrop8 = (iso, title) => ({
+    isoDate: iso, date: iso + " date",
+    finds: [mkFind8(title, "Skill", "github.com")],
+  });
+  const map = new Map([
+    ["drop:2026-12-26", JSON.stringify(mkDrop8("2026-12-26", "old-find"))],
+    ["drop:2026-12-28", JSON.stringify(mkDrop8("2026-12-28", "new-find"))],
+    ["drop:latest", JSON.stringify(mkDrop8("2026-12-28", "new-find"))],
+  ]);
+  const fakeKv8 = (m) => ({
+    get: async (k) => m.get(k) ?? null,
+    put: async (k, v) => { m.set(k, v); },
+    list: async ({ prefix }) => ({
+      keys: [...m.keys()].filter((k) => k.startsWith(prefix)).sort()
+        .map((name) => ({ name })),
+      list_complete: true, cursor: "",
+    }),
+  });
+  const store8 = kvStore(fakeKv8(map));
+  const built = await store8.searchIndex();
+  assertEq(built.map((e) => e.find.title).join() === "new-find,old-find"
+    && map.has("search:index"),
+    "search index backfills dated drops newest-first and caches");
+  await store8.publish(mkDrop8("2026-12-29", "tomorrow-find"));
+  assertEq((await store8.searchIndex()).map((e) => e.find.title).join()
+    === "tomorrow-find,new-find,old-find",
+    "publish maintains the warm search index");
+  map.set("drop:2026-12-27", JSON.stringify(mkDrop8("2026-12-27", "restored-find")));
+  assertEq((await store8.searchIndex()).some((e) => e.find.title === "restored-find"),
+    "search index reconciles a manually restored day");
+  map.set("search:index", "{corrupt");
+  assertEq((await store8.searchIndex()).length === 4,
+    "corrupt search index rebuilt from drops");
+  assertEq((await kvStore(fakeKv8(new Map())).searchIndex()).length === 0,
+    "empty archive has an empty search index (seed never indexed)");
+
+  // Rendering: form with retained values, result cards naming
+  // their drop, clear link, noindex on results, honest empty state.
+  const summaries8 = [{ isoDate: "2026-12-28", date: "28 December 2026", finds: 2, featured: "agent-memory" }];
+  const searchHtml = archivePage(summaries8, new Date("2026-12-29T05:00:00Z"),
+    searchArchive(entries, { q: "memory", category: "Skill", source: "" }));
+  assertEq(searchHtml.includes('role="search"') && searchHtml.includes('value="memory"')
+    && searchHtml.includes('<option value="Skill" selected>')
+    && searchHtml.includes("1 matching find")
+    && searchHtml.includes('href="/drops/2026-12-28">28 December 2026 drop</a>')
+    && searchHtml.includes('href="/drops">Clear</a>')
+    && searchHtml.includes('content="noindex"'),
+    "archive search renders form, retained filters, result cards with drop link");
+  const noHits = archivePage(summaries8, new Date("2026-12-29T05:00:00Z"),
+    searchArchive(entries, { q: "zzzz", category: "", source: "" }));
+  assertEq(noHits.includes("No finds match") && noHits.includes("Try fewer keywords"),
+    "empty search states itself plainly with a next step");
+  const idleHtml = archivePage(summaries8, new Date("2026-12-29T05:00:00Z"),
+    searchArchive(entries, { q: "", category: "", source: "" }));
+  assertEq(idleHtml.includes('role="search"') && idleHtml.includes("agent-memory")
+    && !idleHtml.includes("matching find"),
+    "idle archive shows search form above the day list");
+
+  // Saved finds: button ships hidden (revealed by JS), data escaped;
+  // /saved shell states the localStorage-only deal plainly.
+  const home8 = page({
+    isoDate: "2026-12-28", date: "28 December 2026",
+    finds: [mkFind8('acme/"quoted" kit', "Skill", "github.com", { featured: true })],
+  }, FIRST_TRIAL, new Date("2026-12-28T05:00:00Z"));
+  assertEq(home8.includes("data-save") && home8.includes("☆ Save")
+    && home8.includes('data-title="acme/&quot;quoted&quot; kit"')
+    && home8.includes('href="/saved">Saved finds</a>')
+    && home8.includes("futurevest:bookmarks:v1"),
+    "cards carry an escaped save button; home links to saved finds");
+  const savedHtml = savedPage();
+  assertEq(savedHtml.includes('id="saved-list"') && savedHtml.includes('id="saved-empty"')
+    && savedHtml.includes("Kept in this browser only")
+    && savedHtml.includes("<noscript>") && savedHtml.includes('aria-current="page">Saved</a>'),
+    "saved page shell states localStorage-only storage, no-JS honest");
+}
+
+
 console.log("INTERFACE TESTS PASSED");
 
 
@@ -1242,6 +1368,30 @@ assert(html.includes('<link rel="alternate" type="application/atom+xml"')
   && html.includes('href="https://futurevest.online/feed.xml">')
   && html.includes('href="/feed.xml">Atom feed</a>'),
   "home head autodiscovers the feed and footer links to it");
+// Archive search + saved routes against the published drop.
+const searchRes = await worker.fetch(
+  new Request("https://futurevest.online/drops?category=" + encodeURIComponent(drop.finds[0].category)), env);
+const searchHtml = await searchRes.text();
+assert(searchRes.status === 200 && searchHtml.includes("matching find")
+  && searchHtml.includes(drop.finds[0].title)
+  && searchHtml.includes(`href="/drops/${drop.isoDate}">`),
+  "archive category search returns the published finds with drop links");
+const noHitRes = await worker.fetch(
+  new Request("https://futurevest.online/drops?q=zzzznope123"), env);
+assert(noHitRes.status === 200 && (await noHitRes.text()).includes("No finds match"),
+  "archive keyword search with no hits says so");
+assert(JSON.parse(kv.get("search:index")).length === drop.finds.length,
+  "search index cached in KV after first archive search");
+const savedRes = await worker.fetch(new Request("https://futurevest.online/saved"), env);
+const savedHtml = await savedRes.text();
+assert(savedRes.status === 200 && savedHtml.includes('id="saved-list"')
+  && savedHtml.includes("Kept in this browser only"),
+  "saved page serves its localStorage shell");
+const savedSlash = await worker.fetch(new Request("https://futurevest.online/saved/"), env);
+assert(savedSlash.status === 301 && savedSlash.headers.get("location") === "/saved",
+  "trailing slash redirects to canonical saved page");
+assert(html.includes("data-save") && html.includes('href="/saved">Saved finds</a>'),
+  "home cards can be saved and saved finds are linked");
 // Preview dry run is local-only: 404 without the .dev.vars flag
 // (production shape), and with the flag it curates without publishing.
 const previewBody = JSON.stringify({ candidates: fakeCandidates(15), excludeUrls: [], isoDate: "2026-12-25" });

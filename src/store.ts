@@ -4,14 +4,16 @@
 //
 // Keys: drop:latest (newest drop), drop:YYYY-MM-DD (that day's drop,
 // written on every publish since launch, so the archive backfills
-// itself), drops:index (cached archive summaries), status:last-run
+// itself), drops:index (cached archive summaries), search:index
+// (flattened finds for archive search, Day 8), status:last-run
 // (latest run, allocation-guard input), status:runs (recent run
 // history for /status, newest first, capped).
 import { SEED_DATE, SEED_FINDS } from "./seed";
 import { displayDate, isValidIsoDate } from "./dates";
-import type { Drop, DropStore, DropSummary, Env, RefreshStatus } from "./types";
+import type { ArchiveEntry, Drop, DropStore, DropSummary, Env, RefreshStatus } from "./types";
 
 const INDEX_KEY = "drops:index";
+const SEARCH_KEY = "search:index";
 const RUNS_KEY = "status:runs";
 // Four attempts a day: 30 records is just over a week of mornings —
 // enough to see a failure and its recovery, small enough to stay
@@ -132,6 +134,35 @@ function parseIndex(raw: string | null): DropSummary[] | null {
   }
 }
 
+
+// Search index (Day 8): every published find flattened with its
+// drop date, cached as one KV value so archive search stays one
+// read however many mornings accumulate. Validated entry by entry
+// like everything else read from KV; a malformed index is rebuilt
+// from the drops, never served.
+function entriesOf(drop: Drop): ArchiveEntry[] {
+  return drop.finds.map((find) => ({ isoDate: drop.isoDate, date: drop.date, find }));
+}
+
+function parseSearchIndex(raw: string | null): ArchiveEntry[] | null {
+  if (!raw) return null;
+  try {
+    const rows = JSON.parse(raw);
+    if (!Array.isArray(rows)) return null;
+    const entries = rows.filter((r): r is ArchiveEntry =>
+      r && isValidIsoDate(r.isoDate) && typeof r.date === "string" &&
+      r.find && typeof r.find.title === "string" && r.find.title &&
+      typeof r.find.url === "string" && r.find.url &&
+      typeof r.find.category === "string" && r.find.category &&
+      typeof r.find.source === "string" && r.find.source &&
+      typeof r.find.hook === "string" && typeof r.find.why === "string" &&
+      typeof r.find.tryThis === "string");
+    return entries.sort((a, b) => b.isoDate.localeCompare(a.isoDate));
+  } catch {
+    return null;
+  }
+}
+
 export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
   async function latest(): Promise<Drop | null> {
     if (!kv) return null;
@@ -230,6 +261,38 @@ export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
       return drops.filter((d): d is Drop => d !== null);
     },
 
+    // Archive search source: the cached flattened index, trusted
+    // only while it names exactly the archive's days (same
+    // reconciliation as drops:index). A mismatch — first search
+    // after Day 8, a manual restore, a corrupt cache — rebuilds
+    // it from the drops themselves and re-caches it. Publish
+    // maintains a warm cache in place, so rebuilds stay rare.
+    async searchIndex() {
+      if (!kv) return [];
+      const [summaries, cached] = await Promise.all([
+        archive(),
+        kv.get(SEARCH_KEY).then(parseSearchIndex).catch(() => null),
+      ]);
+      if (!summaries.length) return [];
+      if (cached) {
+        const days = new Set(cached.map((e) => e.isoDate));
+        if (days.size === summaries.length &&
+            summaries.every((s) => days.has(s.isoDate))) {
+          return cached;
+        }
+      }
+      const drops = await Promise.all(
+        summaries.map((s) => byDate(s.isoDate).catch(() => null)),
+      );
+      const entries = drops
+        .filter((d): d is Drop => d !== null)
+        .flatMap(entriesOf);
+      try {
+        await kv.put(SEARCH_KEY, JSON.stringify(entries));
+      } catch { /* cache only: search rebuilds from drops */ }
+      return entries;
+    },
+
     async recentUrls(todayIso, days) {
       const urls = new Set<string>();
       const base = new Date(todayIso + "T12:00:00Z").getTime();
@@ -261,6 +324,19 @@ export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
       const merged = summaries.filter((s) => s.isoDate !== drop.isoDate);
       merged.push(summaryOf(drop));
       await writeIndex(merged.sort(byNewest));
+      // Keep a warm search index current in place. With no usable
+      // cache yet, leave it absent: the first archive search
+      // rebuilds it from every dated drop (backfill), and publish
+      // maintains it from then on.
+      try {
+        const search = parseSearchIndex(await kv.get(SEARCH_KEY));
+        if (search) {
+          const kept = search.filter((e) => e.isoDate !== drop.isoDate);
+          kept.push(...entriesOf(drop));
+          kept.sort((a, b) => b.isoDate.localeCompare(a.isoDate));
+          await kv.put(SEARCH_KEY, JSON.stringify(kept));
+        }
+      } catch { /* cache only: search reconciles on read */ }
     },
 
     async recordStatus(status) {

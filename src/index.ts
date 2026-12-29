@@ -9,7 +9,8 @@
 
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { archivePage, dropPage, errorPage, notFoundPage, page, statusPage } from "./render";
+import { archivePage, dropPage, errorPage, notFoundPage, page, savedPage, statusPage } from "./render";
+import { searchArchive } from "./search";
 import { isValidIsoDate } from "./dates";
 import { pipelineStatus } from "./status";
 import { FEED_LIMIT, atomFeed, feedEtag } from "./feed";
@@ -87,10 +88,27 @@ app.get("/", async (c) => {
 // page fallback is untouched — if a morning run fails, yesterday's
 // drop stays live there and in the archive alike.
 app.get("/drops", async (c) => {
-  const summaries = await kvStore(c.env.RABBIT_HOLE).archive();
+  const store = kvStore(c.env.RABBIT_HOLE);
+  const [summaries, entries] = await Promise.all([store.archive(), store.searchIndex()]);
+  // Archive search (Day 8): keyword + category/source over every
+  // published find, as a plain GET so result links are shareable.
+  const search = searchArchive(entries, {
+    q: (c.req.query("q") ?? "").slice(0, 80),
+    category: (c.req.query("category") ?? "").slice(0, 40),
+    source: (c.req.query("source") ?? "").slice(0, 60),
+  });
   pageHeaders(c, 300);
-  return c.html(archivePage(summaries));
+  return c.html(archivePage(summaries, new Date(), search));
 });
+
+// Saved finds (Day 8): shell only — the list is the visitor's
+// localStorage, rendered client-side. Nothing personal is stored
+// or read server-side.
+app.get("/saved", (c) => {
+  pageHeaders(c, 300);
+  return c.html(savedPage());
+});
+app.get("/saved/", (c) => c.redirect("/saved", 301));
 app.get("/drops/", (c) => c.redirect("/drops", 301));
 
 app.get("/drops/:date", async (c) => {

@@ -11,6 +11,7 @@
 // (same all week) rides in a sticky sidebar — visible without
 // dominating, never buried at the bottom, no verdict jargon.
 import type { DemoSpec, Drop, DropSummary, Find, Trial } from "./types";
+import type { ArchiveSearch } from "./search";
 import { istToday } from "./dates";
 import { formatIst, type PipelineStatus } from "./status";
 
@@ -71,19 +72,34 @@ function metaRow(f: Find, dropDate: string): string {
   return `<p class="meta">${items.join('<span class="meta-sep" aria-hidden="true">·</span>')}</p>`;
 }
 
-function card(f: Find, dropDate: string): string {
+// Day 8: every card can be saved to this browser (localStorage,
+// see CLIENT_SCRIPT) and found again on /saved. The button ships
+// hidden and the script reveals it, so a no-JS visitor never sees
+// a control that cannot work. Everything the saved list needs
+// rides in data attributes, escaped like all other card content.
+function saveButton(f: Find, isoDate: string, dropDate: string): string {
+  return `<button type="button" class="save-btn" hidden data-save
+      data-url="${esc(f.url)}" data-title="${esc(f.title)}"
+      data-category="${esc(f.category)}" data-source="${esc(f.source)}"
+      data-hook="${esc(f.hook)}" data-drop="${esc(isoDate)}"
+      data-drop-date="${esc(dropDate)}"
+      aria-pressed="false" aria-label="Save ${esc(f.title)} to this browser">☆ Save</button>`;
+}
+
+function card(f: Find, drop: { isoDate: string; date: string }, opts: { permalink?: boolean } = {}): string {
   const install = installCommand(f);
   return `<article class="card${f.featured ? " featured" : ""}" data-category="${esc(f.category)}">
     <div class="card-top">
       <span class="category">${dot(f.category)}${esc(f.category)}</span>
-      <span class="card-badges">${f.featured ? '<span class="badge">Start here</span>' : ""}<span class="source-badge">${esc(f.source)}</span></span>
+      <span class="card-badges">${f.featured ? '<span class="badge">Start here</span>' : ""}<span class="source-badge">${esc(f.source)}</span>${saveButton(f, drop.isoDate, drop.date)}</span>
     </div>
     <h3><a href="${esc(f.url)}" rel="noopener" target="_blank">${esc(f.title)}<span class="arrow" aria-hidden="true">↗</span></a></h3>
     <p class="hook">${esc(f.hook)}</p>
     <p class="why">${esc(f.why)}</p>
-    ${metaRow(f, dropDate)}
+    ${metaRow(f, drop.date)}
     ${f.tryThis ? `<p class="try"><strong>Try it:</strong> ${esc(f.tryThis)}</p>` : ""}
     ${install ? `<div class="install"><code>${esc(install)}</code><button type="button" class="copy-btn" data-copy="${esc(install)}" aria-label="Copy install command for ${esc(f.title)}">Copy</button></div>` : ""}
+    ${opts.permalink ? `<p class="from-drop">From the <a href="/drops/${drop.isoDate}">${esc(drop.date)} drop</a></p>` : ""}
   </article>`;
 }
 
@@ -519,6 +535,60 @@ nav.links a[aria-current="page"] { background: var(--surface-soft); color: var(-
   .run-row { padding: 14px 16px; }
   .run-when { white-space: normal; }
 }
+
+/* Saved finds + archive search (Day 8). Save is a quiet toggle on
+   each card; search is a plain GET form above the archive, so it
+   works (and is shareable) without JavaScript. */
+.save-btn {
+  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  padding: 3px 10px; min-height: 28px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--body);
+  white-space: nowrap;
+}
+.save-btn:hover { border-color: var(--accent); color: var(--accent-dark); }
+.save-btn[aria-pressed="true"] { background: #fffbeb; border-color: #d97706; color: #92400e; }
+.from-drop { margin: 12px 0 0; font-size: 14px; color: var(--muted); }
+.from-drop a { text-decoration: none; font-weight: 600; }
+.from-drop a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.search-form {
+  display: flex; gap: 10px; flex-wrap: wrap; align-items: end;
+  max-width: 860px; margin: 18px 0 6px;
+}
+.search-form .field { display: grid; gap: 6px; }
+.search-form .field.grow { flex: 1 1 240px; }
+.search-form label { font-size: 13px; font-weight: 700; color: var(--ink); }
+.search-form input[type="search"], .search-form select {
+  font: inherit; font-size: 15px; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  min-height: 44px; width: 100%;
+}
+.search-form .btn { cursor: pointer; font: inherit; }
+.search-note { color: var(--muted); font-size: 14px; margin: 10px 0 0; max-width: 860px; }
+.search-results-head { font-size: 22px; letter-spacing: -0.02em; color: var(--ink); margin: 26px 0 16px; font-weight: 800; }
+.saved-list { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 12px; max-width: 860px; }
+.saved-row {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow); padding: 18px 22px;
+}
+.saved-row h2 { font-size: 19px; margin: 0 0 6px; letter-spacing: -0.01em; }
+.saved-row h2 a { color: var(--ink); text-decoration: none; overflow-wrap: break-word; }
+.saved-row h2 a:hover { color: var(--accent-dark); text-decoration: underline; text-underline-offset: 3px; }
+.saved-row .hook { margin: 0 0 10px; font-size: 15px; }
+.saved-meta { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; font-size: 14px; color: var(--muted); }
+.saved-meta a { text-decoration: none; font-weight: 600; }
+.saved-meta a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.remove-btn {
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  padding: 4px 12px; min-height: 32px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--body);
+  margin-left: auto;
+}
+.remove-btn:hover { border-color: #dc2626; color: #991b1b; }
+@media (max-width: 600px) {
+  .search-form .field { flex: 1 1 140px; }
+  .saved-row { padding: 16px 18px; }
+  .remove-btn { margin-left: 0; }
+}
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
 }
@@ -557,6 +627,99 @@ const CLIENT_SCRIPT = `
     b.classList.toggle("copied", ok);
     setTimeout(() => { b.textContent = "Copy"; b.classList.remove("copied"); }, 2000);
   }));
+
+  // Saved finds (Day 8): localStorage only — no account, nothing
+  // leaves this browser. Stored newest-first, deduped by URL,
+  // capped so a heavy saver cannot grow it without bound.
+  const SAVE_KEY = "futurevest:bookmarks:v1";
+  const readSaved = () => {
+    try {
+      const rows = JSON.parse(localStorage.getItem(SAVE_KEY) || "[]");
+      return Array.isArray(rows)
+        ? rows.filter((r) => r && typeof r.url === "string"
+            && (r.url.startsWith("https://") || r.url.startsWith("http://"))
+            && typeof r.title === "string")
+        : [];
+    } catch { return []; }
+  };
+  const writeSaved = (rows) => {
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(rows.slice(0, 200))); return true; }
+    catch { return false; }
+  };
+  const paintSaveButtons = () => {
+    const saved = new Set(readSaved().map((r) => r.url));
+    document.querySelectorAll("[data-save]").forEach((b) => {
+      const on = saved.has(b.dataset.url);
+      b.hidden = false;
+      b.setAttribute("aria-pressed", String(on));
+      b.textContent = on ? "★ Saved" : "☆ Save";
+    });
+  };
+  document.querySelectorAll("[data-save]").forEach((b) => b.addEventListener("click", () => {
+    const rows = readSaved();
+    const at = rows.findIndex((r) => r.url === b.dataset.url);
+    if (at >= 0) rows.splice(at, 1);
+    else rows.unshift({
+      url: b.dataset.url, title: b.dataset.title, category: b.dataset.category,
+      source: b.dataset.source, hook: b.dataset.hook,
+      drop: b.dataset.drop, dropDate: b.dataset.dropDate,
+    });
+    if (!writeSaved(rows)) {
+      b.textContent = "Save failed";
+      setTimeout(paintSaveButtons, 2000);
+      return;
+    }
+    paintSaveButtons();
+  }));
+  paintSaveButtons();
+  // /saved renders from localStorage with DOM APIs only (textContent,
+  // never innerHTML), so stored text can never become markup.
+  const savedList = document.getElementById("saved-list");
+  if (savedList) {
+    const renderSaved = () => {
+      const rows = readSaved();
+      const count = document.getElementById("saved-count");
+      const empty = document.getElementById("saved-empty");
+      count.textContent = rows.length === 0
+        ? "Nothing saved in this browser yet."
+        : rows.length + (rows.length === 1 ? " find" : " finds") + " saved in this browser.";
+      empty.hidden = rows.length > 0;
+      savedList.replaceChildren(...rows.map((r) => {
+        const li = document.createElement("li");
+        li.className = "saved-row";
+        const h = document.createElement("h2");
+        const a = document.createElement("a");
+        a.href = r.url; a.rel = "noopener"; a.target = "_blank"; a.textContent = r.title;
+        h.appendChild(a); li.appendChild(h);
+        if (r.hook) {
+          const hook = document.createElement("p");
+          hook.className = "hook"; hook.textContent = r.hook; li.appendChild(hook);
+        }
+        const meta = document.createElement("p");
+        meta.className = "saved-meta";
+        const facts = document.createElement("span");
+        facts.textContent = [r.category, r.source].filter(Boolean).join(" · ");
+        meta.appendChild(facts);
+        if (typeof r.drop === "string" && r.drop.length === 10 && r.drop[4] === "-" && r.drop[7] === "-") {
+          const back = document.createElement("a");
+          back.href = "/drops/" + r.drop;
+          back.textContent = "From the " + (r.dropDate || r.drop) + " drop";
+          meta.appendChild(back);
+        }
+        const remove = document.createElement("button");
+        remove.type = "button"; remove.className = "remove-btn"; remove.textContent = "Remove";
+        remove.setAttribute("aria-label", "Remove " + r.title + " from saved finds");
+        remove.addEventListener("click", () => {
+          writeSaved(readSaved().filter((x) => x.url !== r.url));
+          renderSaved();
+        });
+        meta.appendChild(remove);
+        li.appendChild(meta);
+        return li;
+      }));
+    };
+    renderSaved();
+  }
   // Trial demo interactions. Specs come from Workers AI via KV;
   // behaviour here is fixed, trusted code for each demo kind.
   const slider = document.getElementById("demo-slider");
@@ -643,7 +806,7 @@ function shell(opts: {
   description: string;
   canonical: string;
   nav: "home" | "archive";
-  current?: "archive" | "status";
+  current?: "archive" | "status" | "saved";
   ogTitle?: string;
   ogDescription?: string;
   extraHead?: string;
@@ -655,6 +818,7 @@ function shell(opts: {
       <a href="mailto:${EMAIL}"><span class="email-full">${EMAIL}</span><span class="email-short">Email</span></a>`
     : `<a href="/">Latest</a>
       <a href="/drops"${opts.current === "archive" ? ' aria-current="page"' : ""}>Archive</a>
+      <a href="/saved"${opts.current === "saved" ? ' aria-current="page"' : ""}>Saved</a>
       <a href="/status"${opts.current === "status" ? ' aria-current="page"' : ""}>Status</a>
       <a class="nav-github" href="${GITHUB}" rel="noopener" target="_blank">GitHub</a>`;
   return `<!doctype html>
@@ -692,7 +856,7 @@ ${opts.body}
 
 <footer>
   <div class="wrap">
-    <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date. <a href="/status">Pipeline status</a> · <a href="/feed.xml">Atom feed</a></p>
+    <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date. <a href="/saved">Saved finds</a> · <a href="/status">Pipeline status</a> · <a href="/feed.xml">Atom feed</a></p>
   </div>
 </footer>
 
@@ -719,7 +883,7 @@ function findsSection(drop: Drop, heading: string, sub: string, after = ""): str
         ${categories.map((c) => `<button type="button" data-filter="${esc(c)}" aria-pressed="false">${dot(c)}${esc(c)} <span class="count">${countFor(c)}</span></button>`).join("\n        ")}
       </div>
       <div class="grid">
-        ${finds.map((f) => card(f, drop.date)).join("\n        ")}
+        ${finds.map((f) => card(f, drop)).join("\n        ")}
       </div>
       <p class="showing" id="showing" aria-live="polite">Showing all ${finds.length} finds.</p>
       ${after}
@@ -770,7 +934,7 @@ export function page(drop: Drop, trial: Trial, now: Date = new Date()): string {
     <div class="layout">
     ${findsSection(drop, findsHeading,
       "New skills, plugins, dev tools and models worth a developer&rsquo;s time.",
-      `<p class="archive-link"><a href="/drops">Browse past drops</a>${drop.seed ? "" : ` · <a href="/drops/${drop.isoDate}">Permalink to this drop</a>`}</p>`)}
+      `<p class="archive-link"><a href="/drops">Browse past drops</a> · <a href="/saved">Saved finds</a>${drop.seed ? "" : ` · <a href="/drops/${drop.isoDate}">Permalink to this drop</a>`}</p>`)}
     ${trialSection(trial)}
     </div>
   </div>
@@ -810,7 +974,7 @@ export function page(drop: Drop, trial: Trial, now: Date = new Date()): string {
 // row per day. The row carries what choosing a day needs — date,
 // find count, and the drop's "Start here" pick — and the whole row
 // is the permalink, so there is exactly one target per day.
-export function archivePage(summaries: DropSummary[], now: Date = new Date()): string {
+export function archivePage(summaries: DropSummary[], now: Date = new Date(), search?: ArchiveSearch): string {
   const today = istToday(now);
   const rows = summaries.map((s, i) => {
     const badge = s.isoDate === today
@@ -821,21 +985,91 @@ export function archivePage(summaries: DropSummary[], now: Date = new Date()): s
         <span class="what">${s.finds} finds${s.featured ? ` · Start here: <strong>${esc(s.featured)}</strong>` : ""}</span>
       </a></li>`;
   }).join("\n      ");
+  // Search (Day 8): a plain GET form, so results are shareable
+  // links and work without JavaScript. With no query the page is
+  // the archive index as before; with one, matching finds render
+  // as the same cards, each naming the drop it came from.
+  const option = (name: string, count: number, selected: string) =>
+    `<option value="${esc(name)}"${name === selected ? " selected" : ""}>${esc(name)} (${count})</option>`;
+  const searchForm = search ? `
+    <form class="search-form" method="get" action="/drops" role="search">
+      <div class="field grow">
+        <label for="archive-q">Search past finds</label>
+        <input type="search" id="archive-q" name="q" value="${esc(search.query.q)}"
+          placeholder="Keyword, e.g. agent memory" maxlength="80">
+      </div>
+      <div class="field">
+        <label for="archive-category">Category</label>
+        <select id="archive-category" name="category">
+          <option value="">All categories</option>
+          ${search.categories.map((c) => option(c.name, c.count, search.query.category)).join("\n          ")}
+        </select>
+      </div>
+      <div class="field">
+        <label for="archive-source">Source</label>
+        <select id="archive-source" name="source">
+          <option value="">All sources</option>
+          ${search.sources.map((x) => option(x.name, x.count, search.query.source)).join("\n          ")}
+        </select>
+      </div>
+      <button type="submit" class="btn primary">Search</button>
+      ${search.active ? `<a class="btn" href="/drops">Clear</a>` : ""}
+    </form>
+    <p class="search-note">Searches every find in every published drop. Saved finds live in this browser, on the <a href="/saved">Saved page</a>.</p>` : "";
+  const results = search?.active ? `
+    <h2 class="search-results-head">${search.total === 0
+      ? "No finds match"
+      : `${search.total} matching find${search.total === 1 ? "" : "s"}${search.total > search.hits.length ? ` — showing the newest ${search.hits.length}` : ""}`}</h2>
+    ${search.hits.length
+      ? `<div class="grid">\n        ${search.hits.map((e) => card(e.find, e, { permalink: true })).join("\n        ")}\n      </div>`
+      : `<div class="empty-state"><p>Nothing in the archive matches that yet. Try fewer keywords, or <a href="/drops">browse past drops</a> by day.</p></div>`}` : "";
   return shell({
     title: "Past drops — The AI Rabbit Hole | Future Vest",
-    description: "Every daily drop of AI skills, plugins, dev tools and models this personal engineering lab has published, newest first. Each date is a permanent link.",
+    description: "Every daily drop of AI skills, plugins, dev tools and models this personal engineering lab has published, newest first. Each date is a permanent link, and the whole archive is searchable.",
     canonical: "https://futurevest.online/drops",
     nav: "archive",
     current: "archive",
+    ...(search?.active ? { extraHead: '<meta name="robots" content="noindex">' } : {}),
     body: `<main>
   <div class="wrap page-main">
     <section class="page-head">
       <h1>Past drops</h1>
       <p class="lede">Every drop this lab has published, newest first. Each date is a permanent link to that day&rsquo;s finds, exactly as they went out that morning.</p>
     </section>
-    ${summaries.length
+    ${searchForm}
+    ${results}
+    ${search?.active ? "" : summaries.length
       ? `<ul class="archive-list">\n      ${rows}\n    </ul>`
       : `<div class="empty-state"><p>No drops in the archive yet. The <a href="/">latest drop</a> is on the home page, and each new morning&rsquo;s drop will be filed here.</p></div>`}
+  </div>
+</main>`,
+  });
+}
+
+// Saved finds (/saved, Day 8): the list itself lives in the
+// visitor's localStorage, so the server renders the shell and the
+// client script fills it in. Nothing is stored server-side and
+// there is no account — the copy says exactly that.
+export function savedPage(): string {
+  return shell({
+    title: "Saved finds | Future Vest",
+    description: "Finds you saved from The AI Rabbit Hole, kept in this browser only — no account, nothing stored on the server.",
+    canonical: "https://futurevest.online/saved",
+    nav: "archive",
+    current: "saved",
+    extraHead: '<meta name="robots" content="noindex">',
+    body: `<main>
+  <div class="wrap page-main">
+    <section class="page-head">
+      <h1>Saved finds</h1>
+      <p class="lede">Kept in this browser only — no account, and nothing about your saves reaches the server. Clearing site data clears this list.</p>
+    </section>
+    <p class="search-note" id="saved-count" aria-live="polite"></p>
+    <div class="empty-state" id="saved-empty" hidden>
+      <p>Tap <strong>☆ Save</strong> on any find — on the <a href="/">latest drop</a>, a past drop, or in <a href="/drops">archive search</a> — and it will wait for you here.</p>
+    </div>
+    <ul class="saved-list" id="saved-list"></ul>
+    <noscript><div class="empty-state"><p>Saved finds need JavaScript, because the list lives in your browser. The <a href="/">latest drop</a> and <a href="/drops">archive</a> work without it.</p></div></noscript>
   </div>
 </main>`,
   });

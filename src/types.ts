@@ -77,6 +77,15 @@ export interface DropSummary {
   featured?: string;
 }
 
+// One published find flattened with its drop's date (Day 8): the
+// archive search index is a list of these, so searching every drop
+// ever published is one KV read instead of one read per day.
+export interface ArchiveEntry {
+  isoDate: string;
+  date: string;
+  find: Find;
+}
+
 export type RefreshResult =
   | "published"
   | "already-published"
@@ -153,6 +162,10 @@ export interface DropStore {
   // the Atom feed's source. Corrupt/absent days are skipped, and
   // the seed fallback is never included (it is not published).
   recent(limit: number): Promise<Drop[]>;
+  // Every published find as a search entry, newest drop first.
+  // Cached in KV and reconciled against the archive day set, like
+  // the archive index; the seed fallback is never included.
+  searchIndex(): Promise<ArchiveEntry[]>;
   // URLs published in the `days` drops before `todayIso` (cross-day
   // dedupe: a find never repeats within a week).
   recentUrls(todayIso: string, days: number): Promise<Set<string>>;

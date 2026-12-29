@@ -132,10 +132,29 @@ fallback never appears. Every page autodiscovers the feed in its
 `<head>` and links it in the footer; conditional requests
 (`If-None-Match`) get a 304 until the next drop lands.
 
-Routes: `/` (page), `/drops` (archive index),
-`/drops/YYYY-MM-DD` (drop permalink), `/status` (pipeline status),
-`/feed.xml` (Atom), `/api/finds` (JSON), `/api/status` (JSON),
-`/health` (JSON), www -> apex 301.
+**Saved finds + archive search (roadmap Day 8).** Every find card
+has a Save toggle; saves live in the visitor's `localStorage`
+(`futurevest:bookmarks:v1`, newest first, deduped by URL, capped
+at 200) and are listed on `/saved` with a remove control and a
+link back to the drop each came from. Nothing about a save is
+stored or read server-side, and the button ships hidden until
+JavaScript reveals it, so no-JS visitors never see a dead
+control. The archive index carries a search form — keyword (every
+term must match the find's title/hook/why/try-it/category/source/
+drop date) plus category and source filters with counts — as a
+plain GET, so result links are shareable and work without
+JavaScript; results render as the usual cards (newest first,
+capped at 60 rendered with the true total stated), each naming
+its drop. Search reads one flattened KV index (`search:index`,
+maintained on publish once warm, reconciled against the archive
+day set and rebuilt from the drops on mismatch), so it stays one
+KV read however many mornings accumulate.
+
+Routes: `/` (page), `/drops` (archive index + search),
+`/drops/YYYY-MM-DD` (drop permalink), `/saved` (saved finds,
+browser-local), `/status` (pipeline status), `/feed.xml` (Atom),
+`/api/finds` (JSON), `/api/status` (JSON), `/health` (JSON),
+www -> apex 301.
 
 ## Workers AI neuron budget (free allocation, no paid plan)
 
@@ -250,14 +269,17 @@ src/sources.ts   candidate source adapters (GitHub, HN, HF, DEV)
 src/curator.ts   Workers AI curator adapter (prompt, fallback, validation)
 src/budget.ts    neuron rates/caps, allocation-exhausted (4006) guard
 src/store.ts     KV drop-store adapter (owns key naming, archive
-                 index cache/reconcile) + seed fallback
+                 and search index cache/reconcile) + seed fallback
 src/dates.ts     IST date helpers
 src/status.ts    public pipeline status: sanitised run view, next
                  scheduled run, honest headline derivation
 src/feed.ts      Atom feed builder: one entry per published drop,
                  XML escaping, safe links, ETag
+src/search.ts    archive search: keyword + category/source filters
+                 over flattened published finds, facet counts
 src/render.ts    server-rendered public pages (home hero, archive
-                 index, drop permalinks, pipeline status) sharing one
+                 index/search, drop permalinks, saved finds,
+                 pipeline status) sharing one
                  shell, filterable find cards, trial demo templates,
                  how-it-works
 src/trial.ts     weekly trial: AI demo-spec generation, validation,
