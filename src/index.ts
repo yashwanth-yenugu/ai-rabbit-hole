@@ -14,12 +14,12 @@ import { searchArchive } from "./search";
 import { isValidIsoDate } from "./dates";
 import { pipelineStatus } from "./status";
 import { FEED_LIMIT, atomFeed, feedEtag } from "./feed";
-import { refresh, selectCandidates } from "./refresh";
-import { BANNED_FILLER, buildPrompt, compositionIssues, workersAiCurator } from "./curator";
-import { isAllocationError, projectedRunEstimate } from "./budget";
+import { refresh } from "./refresh";
+import { previewCuration } from "./preview";
+import { SCHEDULE_DESCRIPTION } from "./dates";
 import { currentDrop, kvStore } from "./store";
 import { currentTrial, maybeRefreshTrial } from "./trial";
-import type { Candidate, Env } from "./types";
+import type { Env } from "./types";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -50,7 +50,7 @@ app.get("/health", async (c) => {
     finds: drop.finds.length,
     seed: Boolean(drop.seed),
     automation: {
-      cron: "daily 08:50, 09:50, 10:20 and 12:30 IST",
+      cron: SCHEDULE_DESCRIPTION,
       workersAi: Boolean(c.env.AI),
       lastRun,
     },
@@ -89,7 +89,7 @@ app.get("/", async (c) => {
 // drop stays live there and in the archive alike.
 app.get("/drops", async (c) => {
   const store = kvStore(c.env.RABBIT_HOLE);
-  const [summaries, entries] = await Promise.all([store.archive(), store.searchIndex()]);
+  const { summaries, entries } = await store.archiveSearch();
   // Archive search (Day 8): keyword + category/source over every
   // published find, as a plain GET so result links are shareable.
   const search = searchArchive(entries, {
@@ -196,68 +196,10 @@ app.get("/feed.xml", async (c) => {
 // the warning. Default local testing is npm test (mocked AI).
 app.post("/__preview/curate", async (c) => {
   if (c.env.PREVIEW_CURATE !== "1") return c.text("Down the wrong hole. Try /", 404);
-  let body: { candidates?: unknown; excludeUrls?: unknown; isoDate?: unknown; confirmRealAi?: unknown };
+  let body: Record<string, unknown>;
   try { body = await c.req.json(); } catch { return c.json({ error: "invalid JSON" }, 400); }
-  const raw = Array.isArray(body.candidates) ? body.candidates.slice(0, 200) : [];
-  const str = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : "");
-  const all: Candidate[] = raw.map((r) => {
-    const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
-    return {
-      title: str(o.title, 200), url: str(o.url, 500), source: str(o.source, 100),
-      signal: str(o.signal, 90), description: str(o.description, 220),
-      ...(str(o.readmeIntro, 600) ? { readmeIntro: str(o.readmeIntro, 600) } : {}),
-      ...(str(o.install, 220) ? { install: str(o.install, 220) } : {}),
-      // Sanitised in the curator (metaFrom) before anything stores it.
-      ...(o.meta && typeof o.meta === "object" ? { meta: o.meta as Candidate["meta"] } : {}),
-    };
-  }).filter((x) => x.title && x.url && x.source);
-  const exclude = new Set(
-    (Array.isArray(body.excludeUrls) ? body.excludeUrls : [])
-      .filter((u): u is string => typeof u === "string").slice(0, 500),
-  );
-  const isoDate = typeof body.isoDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.isoDate)
-    ? body.isoDate : new Date().toISOString().slice(0, 10);
-  const candidates = selectCandidates(all, exclude);
-  const counts = (items: { source: string }[]) =>
-    Object.fromEntries([...new Set(items.map((i) => i.source))]
-      .map((src) => [src, items.filter((i) => i.source === src).length]));
-  const neuronEstimate = projectedRunEstimate(buildPrompt(candidates, isoDate).length);
-  if (body.confirmRealAi !== true) {
-    return c.json({
-      preview: true, published: false, estimateOnly: true, isoDate,
-      neuronEstimate,
-      hint: "No AI call made. Re-send with confirmRealAi:true to run a real preview (spends production allocation).",
-      gathered: all.length, excludedUrls: exclude.size,
-      selected: candidates.length, selectedBySource: counts(candidates),
-    });
-  }
-  try {
-    const { finds, model, review, usage } = await workersAiCurator(c.env.AI).curate(candidates, isoDate);
-    const fillerHits = finds.flatMap((f) =>
-      BANNED_FILLER.filter((b) =>
-        `${f.hook} ${f.why} ${f.tryThis}`.toLowerCase().includes(b))
-        .map((b) => ({ title: f.title, phrase: b })));
-    return c.json({
-      preview: true, published: false, isoDate, model, review,
-      neuronEstimate: { ...neuronEstimate, actualCalls: usage?.calls ?? [],
-        actualEstNeurons: usage?.totalEstNeurons ?? null },
-      gathered: all.length, excludedUrls: exclude.size,
-      selected: candidates.length, selectedBySource: counts(candidates),
-      finds,
-      categoryCounts: Object.fromEntries(
-        [...new Set(finds.map((f) => f.category))]
-          .map((cat) => [cat, finds.filter((f) => f.category === cat).length])),
-      sourceCounts: counts(finds),
-      compositionIssues: compositionIssues(finds, candidates),
-      fillerHits,
-    });
-  } catch (err) {
-    return c.json({ preview: true, published: false,
-      ...(isAllocationError(err) ? { result: "allocation-exhausted" } : {}),
-      neuronEstimate,
-      error: String((err as Error)?.message || err).slice(0, 500),
-      gathered: all.length, selected: candidates.length, selectedBySource: counts(candidates) }, 502);
-  }
+  const result = await previewCuration(c.env.AI, body);
+  return c.json(result.body, result.status as 200);
 });
 
 app.onError((err, c) => {
@@ -280,11 +222,11 @@ export default {
     // IST week, so
     // the trial rolls weekly with no deploy and no manual work.
     ctx.waitUntil((async () => {
-      const status = await refresh(env, event.cron);
-      // Allocation exhausted: no trial AI calls either today.
-      if (status.result !== "allocation-exhausted") {
-        await maybeRefreshTrial(env, { force: true });
-      }
+      await refresh(env, event.cron);
+      // Allocation guard is read inside the trial service (one
+      // place, candidate 3): if the refresh just exhausted the
+      // allocation, this makes no AI calls.
+      await maybeRefreshTrial(env, { force: true });
     })());
   },
 };

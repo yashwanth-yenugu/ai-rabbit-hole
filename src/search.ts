@@ -31,7 +31,8 @@ export interface ArchiveSearch {
 // cards rendered and say how many matched in total.
 export const SEARCH_RESULT_CAP = 60;
 
-const CATEGORY_ORDER = ["Skill", "Plugin", "Dev tool", "Model", "Read", "Fun"];
+import { CATEGORIES } from "./policy";
+const CATEGORY_ORDER: readonly string[] = CATEGORIES;
 
 function facets(entries: ArchiveEntry[], pick: (e: ArchiveEntry) => string) {
   const counts = new Map<string, number>();

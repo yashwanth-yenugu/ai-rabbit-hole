@@ -13,11 +13,16 @@
 import type { Candidate, Category, Curator, Env, Find, FindMeta } from "./types";
 import { displayDate } from "./dates";
 import {
-  AllocationExhaustedError, CURATOR_MAX_TOKENS, CURATOR_MODEL,
-  FALLBACK_MODEL, PROMPT_BUDGET_CHARS, REVIEWER_MAX_TOKENS,
-  REVIEWER2_MAX_TOKENS, REVIEWER2_MODEL, REVIEWER_MODEL, modelExtras,
-  estimateNeurons, isAllocationError, type AiCallEstimate,
+  CURATOR_MAX_TOKENS, CURATOR_MODEL, FALLBACK_MODEL,
+  PROMPT_BUDGET_CHARS, REVIEWER_MAX_TOKENS, REVIEWER2_MAX_TOKENS,
+  REVIEWER2_MODEL, REVIEWER_MODEL, isAllocationError,
 } from "./budget";
+import { createAiRunner, parseAiResponse } from "./ai";
+import {
+  CATEGORIES, COMPOSITION, MAX_FINDS, MIN_FINDS, capsFor,
+  compositionIssues, compositionPromptText, enforceableCaps,
+} from "./policy";
+export { CATEGORIES, COMPOSITION, MAX_FINDS, MIN_FINDS, capsFor, compositionIssues };
 
 export const CURATOR_MODELS = [CURATOR_MODEL, FALLBACK_MODEL];
 const AI_MODELS = CURATOR_MODELS;
@@ -25,23 +30,8 @@ const AI_MODELS = CURATOR_MODELS;
 // OpenAI GPT-OSS vs Google) so no model grades its own homework.
 // (REVIEWER_MODEL / REVIEWER2_MODEL live in budget.ts with rates.)
 export const REVIEWER_MODELS = [REVIEWER_MODEL, REVIEWER2_MODEL];
-const CATEGORIES: Category[] = ["Skill", "Plugin", "Dev tool", "Model", "Read", "Fun"];
 
-// Dynamic drop size (Yashwanth, 24 Dec 2026: "Why cap to 12? Keep it
-// dynamic!"). The count follows candidate quality, not a quota: at
-// least MIN so a thin day still reads as a drop, at most MAX so a
-// strong day is generous without becoming a directory listing (and
-// output stays within the model's token budget). Composition rules
-// are proportional shares of whatever count is chosen.
-export const MIN_FINDS = 8;
-export const MAX_FINDS = 18;
-const shareCap = (share: number, n: number) => Math.max(2, Math.ceil(share * n));
-export const capsFor = (n: number) => ({
-  github: shareCap(0.5, n),      // GitHub at most half the drop
-  devTool: shareCap(0.4, n),     // Dev tool at most ~40%
-  read: shareCap(0.35, n),       // Read at most ~35%
-  model: shareCap(0.25, n),      // Model at most ~25%
-});
+// Drop size and caps: single-sourced in policy.ts (candidate 4).
 
 // Banned filler: generic padding the model defaults to. Enforced in
 // the prompt and again in validate() so it cannot reach the page.
@@ -140,7 +130,7 @@ function buildPrompt(
 
     `You curate "The AI Rabbit Hole", a personal engineering lab page: a daily drop of new, innovative and fun things in AI that one full-stack developer is experimenting with in public. Today is ${displayDate(isoDate)}.`,
     "From the candidates below, select every candidate that genuinely earns a slot — the count is dynamic, not a quota. A strong day might carry 15-18 finds, a thin day 8-10. Include a candidate only when you can write a concrete hook, why and tryThis for it from the candidate data alone; do not pad the list to reach a number, and do not truncate strong candidates to hit one either. This is not a tools list: mix things to try with interesting news and articles to read. Skip listicles, marketing and duplicates.",
-    `Composition quotas (hard rules, as shares of however many finds you select, ${MIN_FINDS}-${MAX_FINDS} total): at most half from github.com; at most 40% categorised Dev tool; between 15% and 35% categorised Read (at least 2 when article candidates exist); at most 25% categorised Model; at least 2 from news.ycombinator.com, at least 1 from dev.to and at least 1 from huggingface.co when candidates from those sources are present.`,
+    `Composition quotas (hard rules, as shares of however many finds you select, ${MIN_FINDS}-${MAX_FINDS} total): ${compositionPromptText()}.`,
     "",
     "Category definitions — apply them strictly:",
     "- Skill: a reusable agent skill, prompt pack, or instruction set an AI agent loads (e.g. a SKILL.md collection).",
@@ -190,18 +180,6 @@ function buildPrompt(
 }
 
 export { buildPrompt };
-
-function parseResponse(out: unknown): unknown {
-  // Workers AI may return response as a string or an already-parsed object.
-  const o = out as { response?: unknown; choices?: { message?: { content?: unknown } }[] };
-  const resp = typeof out === "string" ? out
-    : o?.choices?.[0]?.message?.content ?? o?.response;
-  if (resp && typeof resp === "object") return resp;
-  const text = String(resp || "");
-  if (!text.trim()) throw new Error("empty content");
-  const jsonText = text.replace(/^```(?:json)?/m, "").replace(/```\s*$/m, "").trim();
-  return JSON.parse(jsonText.slice(jsonText.indexOf("{"), jsonText.lastIndexOf("}") + 1));
-}
 
 // Strip sentences containing banned filler; returns "" if nothing
 // usable remains, so the caller can drop that find.
@@ -306,13 +284,12 @@ function validate(parsed: unknown, candidates: Candidate[]): Find[] {
     trimmed = false;
     const caps = capsFor(finds.length);
     const violations: ((f: Find) => boolean)[] = [];
-    if (count((f) => f.source === "github.com") > caps.github &&
-        candidates.some((c) => c.source !== "github.com"))
+    const enforce = enforceableCaps(candidates);
+    if (enforce.github && count((f) => f.source === "github.com") > caps.github)
       violations.push((f) => f.source === "github.com");
     if (count((f) => f.category === "Dev tool") > caps.devTool)
       violations.push((f) => f.category === "Dev tool");
-    if (count((f) => f.category === "Read") > caps.read &&
-        candidates.some((c) => c.source === "github.com"))
+    if (enforce.read && count((f) => f.category === "Read") > caps.read)
       violations.push((f) => f.category === "Read");
     if (count((f) => f.category === "Model") > caps.model)
       violations.push((f) => f.category === "Model");
@@ -332,35 +309,6 @@ function validate(parsed: unknown, candidates: Candidate[]): Find[] {
 }
 
 export { validate };
-
-// Composition minimums, checked against what candidates actually
-// exist so a thin day still publishes (>=8 fallback in validate).
-export function compositionIssues(finds: Find[], candidates: Candidate[]): string[] {
-  const issues: string[] = [];
-  const avail = (src: string) => candidates.filter((c) => c.source === src).length;
-  const have = (src: string) => finds.filter((f) => f.source === src).length;
-  if (avail("news.ycombinator.com") >= 2 && have("news.ycombinator.com") < 2)
-    issues.push("need at least 2 finds from news.ycombinator.com");
-  if (avail("dev.to") >= 1 && have("dev.to") < 1)
-    issues.push("need at least 1 find from dev.to");
-  if (avail("huggingface.co") >= 1 && have("huggingface.co") < 1)
-    issues.push("need at least 1 find from huggingface.co");
-  const articles = avail("news.ycombinator.com") + avail("dev.to");
-  if (articles >= 2 && finds.filter((f) => f.category === "Read").length < 2)
-    issues.push("need at least 2 finds categorised Read (news/articles)");
-  const caps = capsFor(finds.length);
-  if (finds.length < MIN_FINDS || finds.length > MAX_FINDS)
-    issues.push(`between ${MIN_FINDS} and ${MAX_FINDS} finds (have ${finds.length})`);
-  if (have("github.com") > caps.github)
-    issues.push(`at most half the finds from github.com (max ${caps.github} of ${finds.length})`);
-  if (finds.filter((f) => f.category === "Dev tool").length > caps.devTool)
-    issues.push(`at most 40% categorised Dev tool (max ${caps.devTool} of ${finds.length})`);
-  if (finds.filter((f) => f.category === "Read").length > caps.read)
-    issues.push(`at most 35% categorised Read (max ${caps.read} of ${finds.length})`);
-  if (finds.filter((f) => f.category === "Model").length > caps.model)
-    issues.push(`at most 25% categorised Model (max ${caps.model} of ${finds.length})`);
-  return issues;
-}
 
 // Deterministic backfill: only up to the MIN_FINDS floor, never
 // padding a quality-sized set toward a quota. Grounded copy
@@ -439,7 +387,7 @@ export function buildReviewPrompt(
   return [
     "You are the editor reviewing tomorrow's draft drop for a personal engineering lab page. Be specific and unsparing; do not rewrite, only flag.",
     "Check: (1) category correctness — Model ONLY for actual weights/checkpoints/architecture (never 3D modeling, IAM/RBAC, annotation apps, reverse-engineering); Read for news/articles, never for a GitHub repo; (2) filler or repetitive phrasing across finds; (3) accurate nouns (CLI/app/platform, not default 'library'); (4) composition/diversity — source and category shares, at least 2 Reads; (5) weak or padded picks that do not earn their slot; (6) overlap or near-duplicates within the drop; (7) whether the count fits the quality — too many weak finds, or strong candidates left out.",
-    `Count must stay ${MIN_FINDS}-${MAX_FINDS}; shares: GitHub at most half, Dev tool at most 40%, Read 15-35%, Model at most 25%.`,
+    `Count must stay ${MIN_FINDS}-${MAX_FINDS}; quotas: ${compositionPromptText()}.`,
     'Return ONLY valid JSON: {"verdict":"one sentence overall","issues":[{"title":"exact find title","issue":"what is wrong and the fix"}],"dropIssues":["drop-level problem"]}. Empty arrays if clean.',
     "",
     "Draft finds:",
@@ -463,7 +411,10 @@ export function buildReviewPrompt(
 }
 
 export function parseReview(out: unknown): ReviewFeedback {
-  const parsed = parseResponse(out) as Record<string, unknown>;
+  // Accepts the adapter's parsed value or a raw provider response.
+  const raw = out as { response?: unknown; choices?: unknown };
+  const parsed = (raw && (raw.response !== undefined || raw.choices !== undefined)
+    ? parseAiResponse(out) : out) as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === "string" ? v.slice(0, 300) : "");
   const issues = (Array.isArray(parsed.issues) ? parsed.issues : [])
     .map((i) => {
@@ -482,54 +433,15 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
     async curate(candidates, isoDate) {
       const prompt = buildPrompt(candidates, isoDate);
       const failures: string[] = [];
-      const calls: AiCallEstimate[] = [];
-      // Single AI-call seam: records the neuron estimate and turns a
-      // 4006 allocation error into an immediate abort that no
-      // fallback/repair/reviewer catch may swallow.
-      const runAi = async (
-        role: string, model: string, content: string, maxTokens: number,
-      ): Promise<unknown> => {
-        let out: unknown;
-        try {
-          out = await ai.run(model as "@cf/google/gemma-4-26b-a4b-it", {
-            messages: [{ role: "user", content }],
-            max_tokens: maxTokens,
-            ...modelExtras(model),
-          });
-        } catch (err) {
-          if (isAllocationError(err)) {
-            throw new AllocationExhaustedError(
-              String((err as Error)?.message || err).slice(0, 300));
-          }
-          throw err;
-        }
-        const o = out as {
-          response?: unknown;
-          choices?: { message?: { content?: unknown } }[];
-          usage?: { prompt_tokens?: number; completion_tokens?: number; neurons?: number };
-        };
-        const resp = typeof out === "string" ? out
-          : o?.choices?.[0]?.message?.content ?? o?.response;
-        const outputChars = typeof resp === "string" ? resp.length
-          : JSON.stringify(resp ?? "").length;
-        // Prefer the provider's own usage (thinking/reasoning
-        // tokens never appear in the visible output, so chars/4
-        // would undercount a thinking-on pipeline); fall back to
-        // the chars/4 estimate when usage is absent.
-        const est = estimateNeurons(
-          model, content.length, Math.ceil(outputChars / 4));
-        if (typeof o?.usage?.neurons === "number") {
-          est.estNeurons = Math.round(o.usage.neurons);
-          if (o.usage.prompt_tokens) est.estInputTokens = o.usage.prompt_tokens;
-          if (o.usage.completion_tokens) est.estOutputTokens = o.usage.completion_tokens;
-        }
-        calls.push({ ...est, role });
-        return out;
-      };
+      // Every AI call goes through the single adapter (ai.ts):
+      // accounting, parsing and the 4006 abort live there.
+      const runner = createAiRunner(ai);
+      const runAi = (role: string, model: string, content: string, maxTokens: number) =>
+        runner.run(role, model, content, maxTokens);
       for (const model of AI_MODELS) {
         const call = async (content: string): Promise<Find[]> => {
           const out = await runAi("curator", model, content, CURATOR_MAX_TOKENS);
-          return validate(parseResponse(out), candidates);
+          return validate(out, candidates);
         };
         try {
           // Empty/invalid output falls through to the next model
@@ -548,8 +460,7 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
               ". Already chosen (keep the good ones, replace the rest): " +
               finds.map((f) => `${f.title} [${f.category}, ${f.source}]`).join(", ") +
               `. Return a corrected set of ${MIN_FINDS}-${MAX_FINDS} distinct finds — however many earn their slot, no padding — obeying every quota: ` +
-              "at most half github.com, at most 40% Dev tool, 15-35% Read, at most 25% Model, " +
-              "at least 2 news.ycombinator.com, at least 1 dev.to, at least 1 huggingface.co, at least 2 Read.";
+              compositionPromptText() + ".";
             try {
               const repaired = await call(repair);
               if (score(repaired) < score(finds)) finds = repaired;
@@ -643,8 +554,8 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
               finds: backfillFinds(finds, candidates), model,
               review: review.slice(0, 800),
               usage: {
-                calls,
-                totalEstNeurons: calls.reduce((s, c) => s + c.estNeurons, 0),
+                calls: runner.calls,
+                totalEstNeurons: runner.totalEstNeurons(),
               },
             };
           }

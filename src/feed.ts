@@ -5,6 +5,7 @@
 // Every field is escaped for XML; the curator supplies words, and
 // a stored find can never break (or inject into) the feed.
 import type { Drop, Find } from "./types";
+import { istDayStart } from "./dates";
 
 // Twenty mornings is about three weeks of drops: enough for a
 // reader catching up, small enough to stay one cheap KV read set.
@@ -50,7 +51,7 @@ function entryTime(drop: Drop): string {
   if (generated && !Number.isNaN(Date.parse(generated))) {
     return new Date(generated).toISOString();
   }
-  return `${drop.isoDate}T00:00:00+05:30`;
+  return istDayStart(drop.isoDate);
 }
 
 function findHtml(f: Find): string {
@@ -72,7 +73,7 @@ function findHtml(f: Find): string {
 
 function entry(drop: Drop): string {
   const permalink = `${SITE}/drops/${drop.isoDate}`;
-  const finds = Array.isArray(drop.finds) ? drop.finds.filter((f) => text(f?.title)) : [];
+  const finds = drop.finds; // validated at the store seam (candidate 2)
   const featured = finds.find((f) => f.featured) ?? finds[0];
   const categories = [...new Set(finds.map((f) => text(f.category)).filter(Boolean))];
   const summary = [

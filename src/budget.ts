@@ -78,14 +78,8 @@ export const TRIAL_MAX_TOKENS = 2_500;
 // intros), used by the estimate gate below.
 export const REVIEW_PROMPT_CHARS = 14_000;
 
-export interface AiCallEstimate {
-  role: string;
-  model: string;
-  promptChars: number;
-  estInputTokens: number;
-  estOutputTokens: number;
-  estNeurons: number;
-}
+import type { AiCallEstimate } from "./types";
+export type { AiCallEstimate };
 
 export function estimateNeurons(
   model: string, promptChars: number, outputTokens: number,
@@ -131,6 +125,15 @@ export function projectedRunEstimate(promptChars: number) {
     typicalNeurons:
       curator.estNeurons + reviewer.estNeurons + reviewer2.estNeurons,
     worstCaseNeurons: worst,
+    // Weekly trial generation, now accounted like every other
+    // call (candidate 1): one Gemma call at trial caps typical,
+    // plus a GPT-OSS fallback call worst case. Included in the
+    // README worst-day table; asserted in tests.
+    trialTypicalNeurons:
+      estimateNeurons(CURATOR_MODEL, 12_000, 900).estNeurons,
+    trialWorstNeurons:
+      estimateNeurons(CURATOR_MODEL, 14_000, TRIAL_MAX_TOKENS).estNeurons +
+      estimateNeurons(FALLBACK_MODEL, 14_000, TRIAL_MAX_TOKENS).estNeurons,
     warning:
       "Preview runs call real Workers AI and consume the same " +
       "10,000-neuron daily free allocation as production (resets " +

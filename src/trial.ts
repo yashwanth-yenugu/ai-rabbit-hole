@@ -9,13 +9,12 @@
 // run arbitrary code, load external resources, or navigate the page.
 // Invalid specs are rejected and the previous trial stays up.
 
-import { currentDrop } from "./store";
-import {
-  AllocationExhaustedError, CURATOR_MODEL, FALLBACK_MODEL,
-  TRIAL_MAX_TOKENS, modelExtras,
-  allocationDay, allocationExhaustedRecently, isAllocationError,
-} from "./budget";
-import type { DemoSpec, Env, Find, Trial } from "./types";
+import { currentDrop, kvTrialStore } from "./store";
+import { CURATOR_MODEL, FALLBACK_MODEL, TRIAL_MAX_TOKENS, allocationDay, isAllocationError } from "./budget";
+import { createAiRunner } from "./ai";
+import { istToday, istWeekStart } from "./dates";
+import type { DemoSpec, Env, Find, Trial, TrialStore } from "./types";
+export { istWeekStart };
 
 // Neuron budget: Gemma 4 primary, GPT-OSS-120B reasoning-low
 // only as fallback on invalid output (quality-max
@@ -53,20 +52,6 @@ export const FIRST_TRIAL: Trial = {
   seed: true,
   promptVersion: DEMO_PROMPT_VERSION,
 };
-
-// IST Monday of the week containing `date`, as YYYY-MM-DD. The
-// trial rotates on Mondays (IST), so staleness is week-based: a
-// demo regenerated late last week (e.g. after a prompt-version
-// bump) must not reset the clock and keep last week's tool for
-// another week — that is exactly what happened on 28 Dec 2026,
-// when the v4 regeneration of unslop landed Monday morning and
-// age-based staleness called it fresh until 4 Jan.
-export function istWeekStart(date: Date): string {
-  const ist = new Date(date.getTime() + 5.5 * 60 * 60 * 1000);
-  const dow = ist.getUTCDay(); // 0 Sun .. 6 Sat, in IST wall time
-  const monday = new Date(ist.getTime() - ((dow + 6) % 7) * 24 * 60 * 60 * 1000);
-  return monday.toISOString().slice(0, 10);
-}
 
 export function isStale(trial: Trial | null, now: Date): boolean {
   if (!trial || trial.seed) return true;
@@ -280,17 +265,22 @@ function buildPrompt(
   ].join("\n");
 }
 
-function parseResponse(out: unknown): Record<string, unknown> {
-  const o = out as { response?: unknown; choices?: { message?: { content?: unknown } }[] };
-  const resp = typeof out === "string" ? out
-    : o?.choices?.[0]?.message?.content ?? o?.response;
-  if (resp && typeof resp === "object") return resp as Record<string, unknown>;
-  const text = String(resp || "");
-  if (!text.trim()) throw new Error("empty content");
-  const jsonText = text.replace(/^```(?:json)?/m, "").replace(/```\s*$/m, "").trim();
-  return JSON.parse(jsonText.slice(jsonText.indexOf("{"), jsonText.lastIndexOf("}") + 1));
+// Trial lifecycle seam (candidate 3, 30 Dec 2026), mirroring
+// createRefresher: store, clock, fetcher and AI are injected
+// adapters; rotation, attempt gate and allocation guard live in
+// this one place instead of spread across index/refresh/trial
+// (the 28 Dec stale-trial bug class). Production wiring is
+// trialService(env); tests wire fakes and a fixed clock, so the
+// Monday boundary is deterministic.
+export interface TrialServiceDeps {
+  ai: Env["AI"] | null;
+  store: TrialStore;
+  finds: () => Promise<Find[]>;
+  clock?: () => Date;
+  fetcher?: typeof fetch;
 }
 
+// Legacy deps shape kept for existing callers/tests.
 export interface TrialDeps {
   ai: Env["AI"] | null;
   kv: Env["RABBIT_HOLE"];
@@ -343,161 +333,172 @@ export async function fetchToolInstructions(
   return parts.join("\n\n---\n\n");
 }
 
-// Generate + validate + store a fresh trial. Throws on any failure;
-// callers keep serving the previous trial.
-export async function generateTrial(deps: TrialDeps): Promise<Trial> {
-  if (!deps.ai) throw new Error("AI binding absent");
-  const now = (deps.clock ?? (() => new Date()))();
-  const previous = await readTrial(deps.kv);
-  // First run only when no generated trial exists yet: unslop,
-  // Yashwanth's verdict. A prompt-version regeneration of an
-  // existing trial keeps the same tool ONLY within its own week;
-  // once the week has turned (or the stored trial predates
-  // weekOf), generation picks a new tool — never rebuilds last
-  // week's and resets its clock.
-  const firstRun = !previous || Boolean(previous.seed);
-  const sameWeekRegen = !firstRun && previous!.weekOf === istWeekStart(now);
-  const finds = await deps.finds();
-  // Pick before generating so we can fetch that tool's own
-  // instructions first: featured find, else first non-repeat.
-  const picked = firstRun
-    ? { title: FIRST_TRIAL.name, url: FIRST_TRIAL.url }
-    : sameWeekRegen
-      ? { title: previous!.name, url: previous!.url }
-      : finds.find((f) => f.featured && f.title !== previous?.name)
-        ?? finds.find((f) => f.title !== previous?.name);
-  if (!picked) throw new Error("no find available for trial");
-  const instructions = await fetchToolInstructions(picked.url, deps.fetcher);
-  const fixed = firstRun
-    ? { title: FIRST_TRIAL.name, what: FIRST_TRIAL.what, url: FIRST_TRIAL.url }
-    : sameWeekRegen
-      ? { title: previous!.name, what: previous!.what, url: previous!.url }
-      : null;
-  const prompt = buildPrompt(finds, previous?.name ?? "", fixed, instructions);
-  const failures: string[] = [];
-  for (const model of AI_MODELS) {
+export interface TrialService {
+  current(): Promise<Trial>;
+  generate(): Promise<Trial>;
+  maybeRefresh(opts?: { force?: boolean }): Promise<string>;
+}
+
+export function createTrialService(deps: TrialServiceDeps): TrialService {
+  const clock = deps.clock ?? (() => new Date());
+
+  // Read + re-validate: KV content is never trusted blindly. A
+  // stale generated demo keeps serving (structural checks only)
+  // while regeneration is pending.
+  async function read(): Promise<Trial | null> {
+    const t = await deps.store.read().catch(() => null);
+    if (!t) return null;
     try {
-      const out: unknown = await deps.ai.run(
-        model as "@cf/google/gemma-4-26b-a4b-it",
-        { messages: [{ role: "user", content: prompt }],
-          max_tokens: TRIAL_MAX_TOKENS, ...modelExtras(model) },
-      );
-      const parsed = parseResponse(out);
-      const demo = validateDemoSpec(parsed.demo);
-      // Name/url/what come from our data, never from the model.
-      const match = picked;
-      const verdicts = ["Try it", "Watch it", "Skip it"];
-      const trial: Trial = {
-        name: match.title,
-        url: match.url,
-        what: clean(parsed.what, 180),
-        verdict: firstRun ? FIRST_TRIAL.verdict
-          : sameWeekRegen ? previous!.verdict
-          : verdicts.includes(parsed.verdict as string) ? String(parsed.verdict) : "Try it",
-        verdictBy: firstRun ? "yashwanth"
-          : sameWeekRegen ? previous!.verdictBy : "workers-ai",
-        verdictWhy: validateVerdictWhy(parsed.verdictWhy),
-        demo,
-        promptVersion: DEMO_PROMPT_VERSION,
-        instructionsSource: instructions ? "tool-instructions" : "listing-only",
-        generatedAt: now.toISOString(),
-        weekOf: istWeekStart(now),
-        model,
-      };
-      await deps.kv.put("trial:latest", JSON.stringify(trial));
-      await deps.kv.put("trial:" + now.toISOString().slice(0, 10), JSON.stringify(trial));
-      await deps.kv.put("trial:status", JSON.stringify({
-        at: now.toISOString(), result: "generated", name: trial.name, model,
-      }));
-      console.log("rabbit-hole trial", JSON.stringify({ result: "generated", name: trial.name, model }));
-      return trial;
-    } catch (err) {
-      if (isAllocationError(err)) {
-        throw new AllocationExhaustedError(
-          String((err as Error)?.message || err).slice(0, 300));
+      if (t.demo) t.demo = validateDemoSpec(t.demo, false);
+    } catch { return null; }
+    return t.name && t.url ? t : null;
+  }
+
+  async function current(): Promise<Trial> {
+    const trial = await read();
+    // Info-only state only when no AI-generated demo has ever
+    // landed. Never a hand-written stand-in once a generated one
+    // exists (Yashwanth, 25 Dec 2026).
+    if (!trial || trial.seed) return FIRST_TRIAL;
+    return isStale(trial, clock()) ? { ...trial, stale: true } : trial;
+  }
+
+  // Generate + validate + store a fresh trial. Throws on any
+  // failure; callers keep serving the previous trial. AI calls
+  // go through the single adapter, so trial neurons are
+  // accounted in the trial record and status (candidate 1).
+  async function generate(): Promise<Trial> {
+    if (!deps.ai) throw new Error("AI binding absent");
+    const now = clock();
+    const previous = await read();
+    const firstRun = !previous || Boolean(previous.seed);
+    const sameWeekRegen = !firstRun && previous!.weekOf === istWeekStart(now);
+    const finds = await deps.finds();
+    const picked = firstRun
+      ? { title: FIRST_TRIAL.name, url: FIRST_TRIAL.url }
+      : sameWeekRegen
+        ? { title: previous!.name, url: previous!.url }
+        : finds.find((f) => f.featured && f.title !== previous?.name)
+          ?? finds.find((f) => f.title !== previous?.name);
+    if (!picked) throw new Error("no find available for trial");
+    const instructions = await fetchToolInstructions(picked.url, deps.fetcher);
+    const fixed = firstRun
+      ? { title: FIRST_TRIAL.name, what: FIRST_TRIAL.what, url: FIRST_TRIAL.url }
+      : sameWeekRegen
+        ? { title: previous!.name, what: previous!.what, url: previous!.url }
+        : null;
+    const prompt = buildPrompt(finds, previous?.name ?? "", fixed, instructions);
+    const runner = createAiRunner(deps.ai);
+    const failures: string[] = [];
+    for (const model of AI_MODELS) {
+      try {
+        const parsed = await runner.run("trial", model, prompt, TRIAL_MAX_TOKENS) as Record<string, unknown>;
+        const demo = validateDemoSpec(parsed.demo);
+        const verdicts = ["Try it", "Watch it", "Skip it"];
+        const trial: Trial = {
+          name: picked.title,
+          url: picked.url,
+          what: clean(parsed.what, 180),
+          verdict: firstRun ? FIRST_TRIAL.verdict
+            : sameWeekRegen ? previous!.verdict
+            : verdicts.includes(parsed.verdict as string) ? String(parsed.verdict) : "Try it",
+          verdictBy: firstRun ? "yashwanth"
+            : sameWeekRegen ? previous!.verdictBy : "workers-ai",
+          verdictWhy: validateVerdictWhy(parsed.verdictWhy),
+          demo,
+          promptVersion: DEMO_PROMPT_VERSION,
+          instructionsSource: instructions ? "tool-instructions" : "listing-only",
+          generatedAt: now.toISOString(),
+          weekOf: istWeekStart(now),
+          model,
+          estNeurons: runner.totalEstNeurons(),
+          aiCalls: runner.calls.length,
+        };
+        await deps.store.save(trial, istToday(now));
+        await deps.store.recordStatus({
+          at: now.toISOString(), result: "generated", name: trial.name, model,
+          estNeurons: trial.estNeurons, aiCalls: trial.aiCalls,
+          calls: runner.calls,
+        });
+        console.log("rabbit-hole trial", JSON.stringify({
+          result: "generated", name: trial.name, model,
+          estNeurons: trial.estNeurons,
+        }));
+        return trial;
+      } catch (err) {
+        if (isAllocationError(err)) throw err;
+        failures.push(model + ": " + String((err as Error)?.message || err).slice(0, 200));
       }
-      failures.push(model + ": " + String((err as Error)?.message || err).slice(0, 200));
+    }
+    throw new Error("trial generation failed: " + failures.join(" | "));
+  }
+
+  // Self-healing: generate when missing/stale. The attempt gate
+  // throttles page-load triggers; the daily cron passes force.
+  // The allocation guard is read once, through the store seam —
+  // cron and page load share this exact path.
+  async function maybeRefresh(opts: { force?: boolean } = {}): Promise<string> {
+    const now = clock();
+    const trial = await read();
+    if (!isStale(trial, now)) return "fresh";
+    if (await deps.store.allocationGuarded(now)) return "allocation-exhausted";
+    if (!opts.force) {
+      const last = await deps.store.lastAttempt().catch(() => null);
+      if (last && last.version >= DEMO_PROMPT_VERSION && last.at
+        && now.getTime() - Date.parse(last.at) < ATTEMPT_GATE_MS) return "gated";
+    }
+    await deps.store.recordAttempt(now, DEMO_PROMPT_VERSION);
+    try {
+      await generate();
+      return "generated";
+    } catch (err) {
+      const error = String((err as Error)?.message || err).slice(0, 300);
+      const result = isAllocationError(err) ? "allocation-exhausted" : "error";
+      await deps.store.recordStatus({
+        at: now.toISOString(), result, error,
+        ...(result === "allocation-exhausted"
+          ? { allocationDate: allocationDay(now) } : {}),
+      });
+      console.log("rabbit-hole trial", JSON.stringify({ result, error }));
+      return result;
     }
   }
-  throw new Error("trial generation failed: " + failures.join(" | "));
+
+  return { current, generate, maybeRefresh };
+}
+
+// Production wiring.
+export function trialService(env: Env): TrialService {
+  return createTrialService({
+    ai: env.AI ?? null,
+    store: kvTrialStore(env.RABBIT_HOLE),
+    finds: async () => (await currentDrop(env)).finds,
+  });
+}
+
+export async function generateTrial(deps: TrialDeps): Promise<Trial> {
+  return createTrialService({
+    ai: deps.ai, store: kvTrialStore(deps.kv), finds: deps.finds,
+    ...(deps.clock ? { clock: deps.clock } : {}),
+    ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
+  }).generate();
 }
 
 export async function readTrial(kv: Env["RABBIT_HOLE"]): Promise<Trial | null> {
+  const t = await kvTrialStore(kv).read().catch(() => null);
+  if (!t) return null;
   try {
-    const raw = kv && (await kv.get("trial:latest", { cacheTtl: 60 }));
-    if (!raw) return null;
-    const t = JSON.parse(raw) as Trial;
-    // Re-validate on read: KV content is never trusted blindly.
     if (t.demo) t.demo = validateDemoSpec(t.demo, false);
-    return t.name && t.url ? t : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
+  return t.name && t.url ? t : null;
 }
 
-export async function currentTrial(env: Env): Promise<Trial> {
-  const trial = await readTrial(env.RABBIT_HOLE);
-  // Info-only state only when no AI-generated demo has ever landed.
-  // A stale
-  // generated demo (older prompt version, or past its week) keeps
-  // serving while regeneration is pending — Workers AI builds the
-  // demo shown on this page, never a hand-written stand-in once a
-  // generated one exists (Yashwanth, 25 Dec 2026).
-  if (!trial || trial.seed) return FIRST_TRIAL;
-  return isStale(trial, new Date()) ? { ...trial, stale: true } : trial;
+export function currentTrial(env: Env): Promise<Trial> {
+  return trialService(env).current();
 }
 
-// Self-healing: generate when missing/stale. A KV attempt timestamp
-// gates retries so page loads cannot burn AI calls in a loop; the
-// daily cron passes force to retry a failed week promptly.
-export async function maybeRefreshTrial(
+export function maybeRefreshTrial(
   env: Env, opts: { force?: boolean } = {},
 ): Promise<string> {
-  const now = new Date();
-  const trial = await readTrial(env.RABBIT_HOLE);
-  if (!isStale(trial, now)) return "fresh";
-  // 4006 guard: if the free allocation was exhausted within the
-  // last 3 hours — recorded by either the daily refresh or a trial
-  // attempt — make no AI calls, cron or page load alike. After the
-  // guard expires a retry may succeed (rolling window).
-  for (const key of ["status:last-run", "trial:status"]) {
-    try {
-      const raw = await env.RABBIT_HOLE.get(key);
-      if (raw && allocationExhaustedRecently(JSON.parse(raw), now)) {
-        return "allocation-exhausted";
-      }
-    } catch { /* unreadable status: fall through to attempt gate */ }
-  }
-  if (!opts.force) {
-    // Gate is per prompt version: a version bump must regenerate
-    // promptly, not wait out the previous version's attempt gate.
-    const lastRaw = await env.RABBIT_HOLE.get("trial:attempt");
-    let lastAt = "", lastVersion = 1;
-    try {
-      const parsed = JSON.parse(lastRaw ?? "");
-      lastAt = parsed.at ?? ""; lastVersion = parsed.version ?? 1;
-    } catch { lastAt = lastRaw ?? ""; }
-    if (lastVersion >= DEMO_PROMPT_VERSION && lastAt
-      && now.getTime() - Date.parse(lastAt) < ATTEMPT_GATE_MS) return "gated";
-  }
-  await env.RABBIT_HOLE.put("trial:attempt",
-    JSON.stringify({ at: now.toISOString(), version: DEMO_PROMPT_VERSION }));
-  try {
-    await generateTrial({
-      ai: env.AI ?? null,
-      kv: env.RABBIT_HOLE,
-      finds: async () => (await currentDrop(env)).finds,
-    });
-    return "generated";
-  } catch (err) {
-    const error = String((err as Error)?.message || err).slice(0, 300);
-    const result = isAllocationError(err) ? "allocation-exhausted" : "error";
-    await env.RABBIT_HOLE.put("trial:status", JSON.stringify({
-      at: now.toISOString(), result, error,
-      ...(result === "allocation-exhausted"
-        ? { allocationDate: allocationDay(now) } : {}),
-    }));
-    console.log("rabbit-hole trial", JSON.stringify({ result, error }));
-    return result;
-  }
+  return trialService(env).maybeRefresh(opts);
 }

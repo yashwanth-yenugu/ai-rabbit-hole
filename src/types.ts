@@ -144,10 +144,21 @@ export interface CandidateSource {
   gather(now: Date): Promise<Candidate[]>;
 }
 
+// One accounted Workers AI call (see ai.ts). Lives in types so
+// neither curator nor trial imports budget just for the shape.
+export interface AiCallEstimate {
+  role: string;
+  model: string;
+  promptChars: number;
+  estInputTokens: number;
+  estOutputTokens: number;
+  estNeurons: number;
+}
+
 export interface Curator {
   curate(candidates: Candidate[], isoDate: string): Promise<{
     finds: Find[]; model: string; review?: string;
-    usage?: { calls: import("./budget").AiCallEstimate[]; totalEstNeurons: number };
+    usage?: { calls: AiCallEstimate[]; totalEstNeurons: number };
   }>;
 }
 
@@ -166,6 +177,10 @@ export interface DropStore {
   // Cached in KV and reconciled against the archive day set, like
   // the archive index; the seed fallback is never included.
   searchIndex(): Promise<ArchiveEntry[]>;
+  // Archive summaries + search entries from ONE reconciliation
+  // pass (the /drops page needs both; reading them separately
+  // reconciled the archive twice).
+  archiveSearch(): Promise<{ summaries: DropSummary[]; entries: ArchiveEntry[] }>;
   // URLs published in the `days` drops before `todayIso` (cross-day
   // dedupe: a find never repeats within a week).
   recentUrls(todayIso: string, days: number): Promise<Set<string>>;
@@ -215,4 +230,22 @@ export interface Trial {
   // published instructions (fetched README/SKILL.md) or only its
   // listing. The tool itself is never run by the Worker.
   instructionsSource?: "tool-instructions" | "listing-only";
+  // Neuron accounting for the generation that produced this
+  // trial (candidate 1: trial spend counts in the daily budget).
+  estNeurons?: number;
+  aiCalls?: number;
+}
+
+// Trial persistence seam (candidate 3): KV keys for the trial,
+// its attempt gate and its status live behind this interface in
+// store.ts; trial.ts never touches raw KV or status keys.
+export interface TrialStore {
+  read(): Promise<Trial | null>;
+  save(trial: Trial, istDate: string): Promise<void>;
+  recordStatus(status: Record<string, unknown>): Promise<void>;
+  // True while a 4006 recorded by either the daily refresh or a
+  // trial attempt is inside the allocation guard window.
+  allocationGuarded(now: Date): Promise<boolean>;
+  lastAttempt(): Promise<{ at: string; version: number } | null>;
+  recordAttempt(at: Date, version: number): Promise<void>;
 }

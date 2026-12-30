@@ -177,7 +177,10 @@ latency. Rates below are neurons per million tokens (Cloudflare
 pricing, re-verified 2026-12-28 from catalogue prices at $0.011
 per 1,000 neurons); estimates use chars/4 ≈ tokens, and status
 records the provider's actual `usage.neurons` when returned.
-`src/budget.ts` holds the rates and caps.
+`src/budget.ts` holds the rates and caps; every AI call goes
+through the single adapter in `src/ai.ts`, which accounts
+neurons for curator, reviewers, preview **and the weekly trial**
+(trial spend was invisible before 30 Dec 2026).
 
 | Model | Role | Input | Output |
 |---|---|---:|---:|
@@ -262,28 +265,33 @@ estimate with **no AI call** unless the body explicitly sets
 ## Layout
 
 ```
-src/index.ts     Hono app: routes + scheduled handler
+src/index.ts     Hono app: thin routes + scheduled handler
 src/refresh.ts   refresh module: gathering policy, idempotency, status;
                  createRefresher(deps) is the test surface
 src/sources.ts   candidate source adapters (GitHub, HN, HF, DEV)
-src/curator.ts   Workers AI curator adapter (prompt, fallback, validation)
+src/curator.ts   curator: prompt, fallback, validation, review loop
+src/policy.ts    single-source composition policy (quotas, caps,
+                 minimums) — prompt text and checks derive from it
+src/ai.ts        single Workers AI adapter: call, parse, 4006
+                 abort, neuron accounting, model labels
 src/budget.ts    neuron rates/caps, allocation-exhausted (4006) guard
-src/store.ts     KV drop-store adapter (owns key naming, archive
-                 and search index cache/reconcile) + seed fallback
-src/dates.ts     IST date helpers
-src/status.ts    public pipeline status: sanitised run view, next
-                 scheduled run, honest headline derivation
+src/preview.ts   local preview diagnostics behind the curation seam
+src/store.ts     KV adapters (drop store + trial store): key naming,
+                 find validation at parse, one reconciled-cache
+                 mechanism for archive/search indexes
+src/dates.ts     IST calendar: offset, schedule, week, formatting
+src/status.ts    public pipeline status: sanitised run view, honest
+                 headline derivation
 src/feed.ts      Atom feed builder: one entry per published drop,
                  XML escaping, safe links, ETag
 src/search.ts    archive search: keyword + category/source filters
                  over flattened published finds, facet counts
-src/render.ts    server-rendered public pages (home hero, archive
-                 index/search, drop permalinks, saved finds,
-                 pipeline status) sharing one
-                 shell, filterable find cards, trial demo templates,
-                 how-it-works
-src/trial.ts     weekly trial: AI demo-spec generation, validation,
-                 KV storage, staleness/self-healing trigger
+src/bookmarks.ts saved-finds slice: button markup, styles, client
+                 behaviour; pure row logic tested and embedded
+src/render.ts    server-rendered public pages sharing one shell,
+                 filterable find cards, trial demo templates
+src/trial.ts     weekly trial service (createTrialService): rotation,
+                 attempt gate, allocation guard, demo validation
 src/seed.ts      fallback seed drop
 src/types.ts     Env bindings, shared types, adapter interfaces
 scripts/test-local.mjs   full-chain local test (mocked KV/AI)

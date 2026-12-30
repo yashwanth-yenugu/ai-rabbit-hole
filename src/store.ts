@@ -10,7 +10,12 @@
 // history for /status, newest first, capped).
 import { SEED_DATE, SEED_FINDS } from "./seed";
 import { displayDate, isValidIsoDate } from "./dates";
-import type { ArchiveEntry, Drop, DropStore, DropSummary, Env, RefreshStatus } from "./types";
+import { allocationExhaustedRecently } from "./budget";
+import { CATEGORIES } from "./policy";
+import type {
+  ArchiveEntry, Category, Drop, DropStore, DropSummary, Env, Find,
+  FindMeta, RefreshStatus, Trial, TrialStore,
+} from "./types";
 
 const INDEX_KEY = "drops:index";
 const SEARCH_KEY = "search:index";
@@ -21,20 +26,69 @@ const RUNS_KEY = "status:runs";
 export const RUN_HISTORY_CAP = 30;
 const DATED_KEY = /^drop:(\d{4}-\d{2}-\d{2})$/;
 
-// A stored drop is only served when it plainly is one: a date and a
-// non-empty finds list. `isoDate` is pinned to the key it was read
-// from, so a permalink always names the day it serves.
+// KV trust seam (candidate 2): a stored find is validated field
+// by field ONCE here, so every consumer (pages, feed, search)
+// receives a plainly-typed Find and never re-sanitises. Invalid
+// finds are dropped; a drop with none left is absent.
+const CATEGORY_SET = new Set<string>(CATEGORIES);
+const strField = (v: unknown, max: number): string | null =>
+  typeof v === "string" && v.trim() ? v.slice(0, max) : null;
+
+export function parseFind(raw: unknown): Find | null {
+  if (!raw || typeof raw !== "object") return null;
+  const f = raw as Record<string, unknown>;
+  const title = strField(f.title, 300);
+  const hook = typeof f.hook === "string" ? f.hook.slice(0, 600) : null;
+  const why = typeof f.why === "string" ? f.why.slice(0, 900) : null;
+  const tryThis = typeof f.tryThis === "string" ? f.tryThis.slice(0, 600) : null;
+  const source = strField(f.source, 120);
+  const url = strField(f.url, 600);
+  if (!title || hook === null || why === null || tryThis === null ||
+      !source || !url || !CATEGORY_SET.has(String(f.category))) return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  } catch { return null; }
+  const metaRaw = (f.meta && typeof f.meta === "object" ? f.meta : {}) as Record<string, unknown>;
+  const meta: FindMeta = {};
+  for (const k of ["stars", "likes", "downloads", "points", "comments", "reactions"] as const) {
+    const v = metaRaw[k];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) meta[k] = Math.round(v);
+  }
+  for (const k of ["language", "license", "task"] as const) {
+    const v = strField(metaRaw[k], 60);
+    if (v) meta[k] = v;
+  }
+  const install = strField(f.install, 300);
+  return {
+    category: f.category as Category,
+    ...(f.featured === true ? { featured: true } : {}),
+    title, hook, why, tryThis, source, url,
+    ...(Object.keys(meta).length ? { meta } : {}),
+    ...(install ? { install } : {}),
+  };
+}
+
+// A stored drop is only served when it plainly is one: a date and
+// at least one valid find. `isoDate` is pinned to the key it was
+// read from, so a permalink always names the day it serves.
 function parseDrop(raw: string | null, isoDate?: string): Drop | null {
   if (!raw) return null;
   try {
     const drop = JSON.parse(raw);
-    if (!drop || !Array.isArray(drop.finds) || !drop.finds.length) return null;
+    if (!drop || !Array.isArray(drop.finds)) return null;
+    const finds = drop.finds.map(parseFind).filter((f: Find | null): f is Find => f !== null);
+    if (!finds.length) return null;
     const iso = isoDate ?? drop.isoDate;
     if (typeof iso !== "string" || !isValidIsoDate(iso)) return null;
     return {
-      ...drop,
       isoDate: iso,
       date: typeof drop.date === "string" && drop.date ? drop.date : displayDate(iso),
+      finds,
+      ...(typeof drop.model === "string" ? { model: drop.model.slice(0, 120) } : {}),
+      ...(typeof drop.generatedAt === "string" && !Number.isNaN(Date.parse(drop.generatedAt))
+        ? { generatedAt: drop.generatedAt } : {}),
+      ...(drop.seed === true ? { seed: true } : {}),
     };
   } catch {
     return null; // corrupt entry: treated as absent, never served
@@ -149,14 +203,12 @@ function parseSearchIndex(raw: string | null): ArchiveEntry[] | null {
   try {
     const rows = JSON.parse(raw);
     if (!Array.isArray(rows)) return null;
-    const entries = rows.filter((r): r is ArchiveEntry =>
-      r && isValidIsoDate(r.isoDate) && typeof r.date === "string" &&
-      r.find && typeof r.find.title === "string" && r.find.title &&
-      typeof r.find.url === "string" && r.find.url &&
-      typeof r.find.category === "string" && r.find.category &&
-      typeof r.find.source === "string" && r.find.source &&
-      typeof r.find.hook === "string" && typeof r.find.why === "string" &&
-      typeof r.find.tryThis === "string");
+    const entries: ArchiveEntry[] = [];
+    for (const r of rows) {
+      if (!r || !isValidIsoDate(r.isoDate) || typeof r.date !== "string") continue;
+      const find = parseFind(r.find);
+      if (find) entries.push({ isoDate: r.isoDate, date: r.date, find });
+    }
     return entries.sort((a, b) => b.isoDate.localeCompare(a.isoDate));
   } catch {
     return null;
@@ -221,29 +273,66 @@ export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
     return newest && newest.isoDate === isoDate ? newest : null;
   }
 
-  async function archive(): Promise<DropSummary[]> {
-    if (!kv) return [];
-    const [dated, cached, newest] = await Promise.all([
-      datedIsoDates().catch(() => null),
-      kv.get(INDEX_KEY).then(parseIndex).catch(() => null),
-      latest().catch(() => null),
-    ]);
-    // The cached index is trusted only while it names exactly the
-    // days KV holds (dated keys plus a latest-only restore); any
-    // drift — first run, a manual restore, a corrupt cache —
-    // rebuilds it from the drops and re-caches it.
-    if (dated && cached) {
-      const expected = new Set(dated);
-      if (newest) expected.add(newest.isoDate);
-      if (cached.length === expected.size &&
-          cached.every((s) => expected.has(s.isoDate))) {
+  // ONE reconciled-cache mechanism for both derived indexes
+  // (candidate 2): a cached derivation is trusted only while it
+  // names exactly the expected day set; any drift rebuilds from
+  // the drops and re-caches. Archive summaries and search entries
+  // differ only in their derivation.
+  async function reconciled<T>(
+    key: string,
+    parse: (raw: string | null) => T[] | null,
+    daysOf: (rows: T[]) => Set<string>,
+    expected: Set<string> | null,
+    rebuild: () => Promise<T[]>,
+  ): Promise<T[] | null> {
+    const cached = await kv.get(key).then(parse).catch(() => null);
+    if (cached && expected) {
+      const days = daysOf(cached);
+      if (days.size === expected.size && [...expected].every((d) => days.has(d))) {
         return cached;
       }
     }
-    if (!dated) return cached ?? (newest ? [summaryOf(newest)] : []);
-    const summaries = await buildArchive(dated, newest);
-    await writeIndex(summaries);
-    return summaries;
+    if (!expected) return cached;
+    const rows = await rebuild();
+    try { await kv.put(key, JSON.stringify(rows)); }
+    catch { /* cache only: rebuilds from drops */ }
+    return rows;
+  }
+
+  async function archive(): Promise<DropSummary[]> {
+    if (!kv) return [];
+    const [dated, newest] = await Promise.all([
+      datedIsoDates().catch(() => null),
+      latest().catch(() => null),
+    ]);
+    const expected = dated ? new Set(dated) : null;
+    if (expected && newest) expected.add(newest.isoDate);
+    const rows = await reconciled(
+      INDEX_KEY, parseIndex,
+      (r) => new Set(r.map((x) => x.isoDate)), expected,
+      () => buildArchive(dated ?? [], newest),
+    );
+    return rows ?? (newest ? [summaryOf(newest)] : []);
+  }
+
+  // Archive + search in one pass: summaries reconciled once,
+  // then entries reconciled against that same day set.
+  async function archiveSearch(): Promise<{ summaries: DropSummary[]; entries: ArchiveEntry[] }> {
+    if (!kv) return { summaries: [], entries: [] };
+    const summaries = await archive();
+    if (!summaries.length) return { summaries, entries: [] };
+    const entries = await reconciled(
+      SEARCH_KEY, parseSearchIndex,
+      (r) => new Set(r.map((x) => x.isoDate)),
+      new Set(summaries.map((x) => x.isoDate)),
+      async () => {
+        const drops = await Promise.all(
+          summaries.map((x) => byDate(x.isoDate).catch(() => null)),
+        );
+        return drops.filter((d): d is Drop => d !== null).flatMap(entriesOf);
+      },
+    );
+    return { summaries, entries: entries ?? [] };
   }
 
   return {
@@ -261,36 +350,11 @@ export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
       return drops.filter((d): d is Drop => d !== null);
     },
 
-    // Archive search source: the cached flattened index, trusted
-    // only while it names exactly the archive's days (same
-    // reconciliation as drops:index). A mismatch — first search
-    // after Day 8, a manual restore, a corrupt cache — rebuilds
-    // it from the drops themselves and re-caches it. Publish
-    // maintains a warm cache in place, so rebuilds stay rare.
+    archiveSearch,
+
+    // Archive search source (delegates to the one-pass form).
     async searchIndex() {
-      if (!kv) return [];
-      const [summaries, cached] = await Promise.all([
-        archive(),
-        kv.get(SEARCH_KEY).then(parseSearchIndex).catch(() => null),
-      ]);
-      if (!summaries.length) return [];
-      if (cached) {
-        const days = new Set(cached.map((e) => e.isoDate));
-        if (days.size === summaries.length &&
-            summaries.every((s) => days.has(s.isoDate))) {
-          return cached;
-        }
-      }
-      const drops = await Promise.all(
-        summaries.map((s) => byDate(s.isoDate).catch(() => null)),
-      );
-      const entries = drops
-        .filter((d): d is Drop => d !== null)
-        .flatMap(entriesOf);
-      try {
-        await kv.put(SEARCH_KEY, JSON.stringify(entries));
-      } catch { /* cache only: search rebuilds from drops */ }
-      return entries;
+      return (await archiveSearch()).entries;
     },
 
     async recentUrls(todayIso, days) {
@@ -300,11 +364,8 @@ export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
         "drop:" + new Date(base - (i + 1) * 864e5).toISOString().slice(0, 10));
       const raws = await Promise.all(keys.map((k) => kv.get(k).catch(() => null)));
       for (const raw of raws) {
-        if (!raw) continue;
-        try {
-          const drop = JSON.parse(raw);
-          for (const f of drop.finds || []) if (f.url) urls.add(f.url);
-        } catch { /* corrupt archive entry: ignore, dedupe is best-effort */ }
+        const drop = parseDrop(raw);
+        if (drop) for (const f of drop.finds) urls.add(f.url);
       }
       return urls;
     },
@@ -369,6 +430,55 @@ export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
       // record is all that exists, and /status says so.
       const last = await lastStatus().catch(() => null);
       return last ? [last] : [];
+    },
+  };
+}
+
+// Trial persistence (candidate 3): trial:* keys and the shared
+// allocation-guard read live here; trial.ts works through the
+// TrialStore seam with an injected clock/fetcher/AI runner.
+export function kvTrialStore(kv: Env["RABBIT_HOLE"]): TrialStore {
+  return {
+    async read() {
+      try {
+        const raw = kv && (await kv.get("trial:latest", { cacheTtl: 60 }));
+        if (!raw) return null;
+        const t = JSON.parse(raw) as Trial;
+        return t && t.name && t.url ? t : null;
+      } catch { return null; }
+    },
+    async save(trial, istDate) {
+      await kv.put("trial:latest", JSON.stringify(trial));
+      // Archive key by IST day (candidate 6: was UTC date).
+      await kv.put("trial:" + istDate, JSON.stringify(trial));
+    },
+    async recordStatus(status) {
+      await kv.put("trial:status", JSON.stringify(status));
+    },
+    async allocationGuarded(now) {
+      // One guard read for both writers: a 4006 recorded by the
+      // daily refresh OR a trial attempt blocks trial AI calls.
+      for (const key of ["status:last-run", "trial:status"]) {
+        try {
+          const raw = await kv.get(key);
+          if (raw && allocationExhaustedRecently(JSON.parse(raw), now)) return true;
+        } catch { /* unreadable status: fall through to attempt gate */ }
+      }
+      return false;
+    },
+    async lastAttempt() {
+      const raw = await kv.get("trial:attempt").catch(() => null);
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        return { at: String(parsed.at ?? ""), version: Number(parsed.version ?? 1) };
+      } catch {
+        return { at: raw, version: 1 }; // legacy plain timestamp
+      }
+    },
+    async recordAttempt(at, version) {
+      await kv.put("trial:attempt",
+        JSON.stringify({ at: at.toISOString(), version }));
     },
   };
 }

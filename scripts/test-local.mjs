@@ -1436,4 +1436,66 @@ assert(html.includes("How this site works"), "how-it-works section present");
 assert(!html.includes("Verdict:"), "no verdict jargon for visitors");
 assert(html.includes('class="layout"') && html.includes("position: sticky"), "sticky trial sidebar layout");
 assert(html.indexOf('id="finds"') < html.indexOf('id="trial"'), "fresh finds before weekly trial in DOM");
+
+// --- Architecture candidates 1-7 (30 Dec 2026) ---
+import { createAiRunner, parseAiResponse, modelLabel } from "../src/ai.ts";
+import { parseSavedRows, toggleSaved, BOOKMARK_SCRIPT } from "../src/bookmarks.ts";
+import { istToday, istWeekStart as calWeekStart, nextScheduledRun as calNext } from "../src/dates.ts";
+import { previewCuration } from "../src/preview.ts";
+import { createTrialService } from "../src/trial.ts";
+import { parseFind } from "../src/store.ts";
+{
+  // 1: one adapter parses all shapes, accounts, aborts on 4006.
+  assertEq(parseAiResponse({ choices: [{ message: { content: '{"a":1}' } }] }).a === 1, "adapter parses choices");
+  assertEq(modelLabel("@cf/google/gemma-4-26b-a4b-it") === "Gemma 4 26B A4B", "model label from adapter");
+  const runner = createAiRunner({ run: async () => ({ response: { ok: true }, usage: { neurons: 42 } }) });
+  await runner.run("trial", "@cf/google/gemma-4-26b-a4b-it", "p", 100);
+  assertEq(runner.totalEstNeurons() === 42 && runner.calls[0].role === "trial", "adapter accounts provider neurons");
+  // 2: parseFind rejects junk finds at the store seam.
+  assertEq(parseFind({ category: "Nope", title: "x", hook: "", why: "", tryThis: "", source: "s", url: "https://x.example" }) === null, "parseFind rejects bad category");
+  assertEq(parseFind({ category: "Read", title: "x", hook: "", why: "", tryThis: "", source: "s", url: "javascript:alert(1)" }) === null, "parseFind rejects non-web URL");
+  // 4: compositionIssues caps conditional like validate (thin pool).
+  const ghOnly = fakeCandidates(10).map((c) => ({ ...c, source: "github.com" }));
+  const ghFinds = ghOnly.map((c, i) => ({ category: "Skill", featured: i === 0, title: c.title, hook: "h", why: "w", tryThis: "t", source: "github.com", url: c.url }));
+  assertEq(!compositionIssues(ghFinds, ghOnly).some((i) => i.includes("github.com")), "github cap not chased when pool is github-only");
+  // 5: bookmark logic executable, embedded in client script.
+  assertEq(parseSavedRows([{ url: "javascript:x", title: "a" }, { url: "https://x.example", title: "b" }, "junk"]).length === 1, "parseSavedRows filters tampered rows");
+  const toggled = toggleSaved([], { url: "https://x.example", title: "b" });
+  assertEq(toggled.length === 1 && toggleSaved(toggled, toggled[0]).length === 0, "toggleSaved adds and removes");
+  assertEq(BOOKMARK_SCRIPT.includes("parseSavedRows") && BOOKMARK_SCRIPT.includes("toggleSaved"), "client script embeds tested bookmark logic");
+  // 6: IST calendar — 01:00 IST is still previous UTC day.
+  assertEq(istToday(new Date("2026-12-30T19:30:00Z")) === "2026-12-31", "istToday rolls at IST midnight");
+  assertEq(calWeekStart(new Date("2026-12-27T20:00:00Z")) === "2026-12-28", "week starts Monday IST");
+  assertEq(calNext(new Date("2026-12-30T03:20:00Z")).toISOString() === "2026-12-30T04:20:00.000Z", "next run from calendar module");
+  // 7: preview defaults IST date, estimate-only.
+  const prev = await previewCuration({ run: async () => { throw new Error("must not call"); } },
+    { candidates: fakeCandidates(15) }, new Date("2026-12-30T19:30:00Z"));
+  assertEq(prev.body.isoDate === "2026-12-31" && prev.body.estimateOnly === true, "preview IST date + estimate gate");
+  // 3: trial service with fake store/clock — Monday rotation + accounting.
+  let savedTrial = null;
+  const fakeTrialStore = {
+    read: async () => savedTrial,
+    save: async (t) => { savedTrial = t; },
+    recordStatus: async () => {},
+    allocationGuarded: async () => false,
+    lastAttempt: async () => null,
+    recordAttempt: async () => {},
+  };
+  const svc = createTrialService({
+    ai: { run: async () => ({ response: {
+      what: "A tool.", verdict: "Try it",
+      verdictWhy: "It shows the workflow in two minutes flat.",
+      demo: { kind: "stepper", instruction: "Click through the steps.",
+        steps: ["Install the CLI binary", "Run the first command", "Read the output report"] },
+    }, usage: { neurons: 77 } }) },
+    store: fakeTrialStore,
+    finds: async () => [{ category: "Dev tool", featured: true, title: "acme/tool", hook: "h", why: "w", tryThis: "t", source: "github.com", url: "https://github.com/acme/tool" }],
+    clock: () => new Date("2026-12-28T04:00:00Z"), // Monday IST
+    fetcher: async () => { throw new Error("offline"); },
+  });
+  const gen = await svc.generate();
+  assertEq(gen.weekOf === "2026-12-28" && gen.estNeurons === 77 && gen.aiCalls === 1,
+    "trial service: weekOf + neuron accounting recorded");
+  assertEq((await svc.maybeRefresh()) === "fresh", "trial service: fresh trial not regenerated");
+}
 console.log("ALL LOCAL TESTS PASSED");

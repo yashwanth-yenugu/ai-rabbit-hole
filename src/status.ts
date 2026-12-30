@@ -3,51 +3,12 @@
 // Raw error strings and the reviewer verdict stay in /health (the
 // owner's debugging surface); the public page gets plain-language
 // outcomes only, derived from the result/stage, never copied text.
-import { displayDate, istToday } from "./dates";
+import { SCHEDULE_IST, displayDate, formatIst, istToday, nextScheduledRun } from "./dates";
+import { modelLabel } from "./ai";
+export { SCHEDULE_IST, formatIst, modelLabel, nextScheduledRun };
 import type { Drop, DropSummary, RefreshStatus, Trial } from "./types";
 
-// Scheduled attempts in IST (cloudflare.config.ts holds the UTC
-// cron expressions; keep the two in sync). India has no DST, so a
-// fixed +05:30 offset is exact.
-export const SCHEDULE_IST = ["08:50", "09:50", "10:20", "12:30"] as const;
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
-// The next scheduled attempt strictly after `now`.
-export function nextScheduledRun(now: Date): Date {
-  const istNow = new Date(now.getTime() + IST_OFFSET_MS);
-  for (let day = 0; day < 2; day++) {
-    for (const time of SCHEDULE_IST) {
-      const [h, m] = time.split(":").map(Number);
-      const candidateIst = Date.UTC(
-        istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate() + day, h, m,
-      );
-      const candidate = new Date(candidateIst - IST_OFFSET_MS);
-      if (candidate.getTime() > now.getTime()) return candidate;
-    }
-  }
-  throw new Error("unreachable: no scheduled run in two days");
-}
-
-const istFormat = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric",
-  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-});
-
-// "27 Dec 2026, 10:20 IST" — every public run time is IST, labelled.
-export function formatIst(iso: string | Date): string {
-  const d = typeof iso === "string" ? new Date(iso) : iso;
-  return Number.isNaN(d.getTime()) ? "unknown time" : `${istFormat.format(d)} IST`;
-}
-
-const MODEL_LABELS: Record<string, string> = {
-  "@cf/google/gemma-4-26b-a4b-it": "Gemma 4 26B A4B",
-  "@cf/openai/gpt-oss-120b": "GPT-OSS-120B",
-  "@cf/meta/llama-4-scout-17b-16e-instruct": "Llama 4 Scout 17B",
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": "Llama 3.3 70B",
-  "@cf/mistralai/mistral-small-3.1-24b-instruct": "Mistral Small 3.1",
-};
-export const modelLabel = (model: string): string =>
-  MODEL_LABELS[model] ?? model.replace(/^@cf\//, "");
 
 export const RESULT_LABELS: Record<RefreshStatus["result"], string> = {
   "published": "Published",
