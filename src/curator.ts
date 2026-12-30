@@ -17,7 +17,7 @@ import {
   PROMPT_BUDGET_CHARS, REVIEWER_MAX_TOKENS, REVIEWER2_MAX_TOKENS,
   REVIEWER2_MODEL, REVIEWER_MODEL, isAllocationError,
 } from "./budget";
-import { createAiRunner, parseAiResponse } from "./ai";
+import { InvalidAiOutputError, createAiRunner, parseAiResponse } from "./ai";
 import {
   CATEGORIES, COMPOSITION, MAX_FINDS, MIN_FINDS, capsFor,
   compositionIssues, compositionPromptText, enforceableCaps,
@@ -428,7 +428,21 @@ export function parseReview(out: unknown): ReviewFeedback {
   return { verdict: str(parsed.verdict) || "no verdict", issues, dropIssues };
 }
 
-export function workersAiCurator(ai: Env["AI"]): Curator {
+// Provider-error retry (30 Dec 2026 investigation): Gemma's
+// production curator call failed before inference on both 29 Dec
+// (~1s, 0 tokens) and 30 Dec (~235s queue, 0 tokens) while the
+// same prompt via the REST API succeeded in ~13s — a capacity
+// failure, not invalid output. One bounded retry of the initial
+// curator call on a provider error (never on invalid output,
+// never on 4006) gives capacity a second chance before the
+// fallback model spends; worst case adds one queued call, still
+// inside the cron wall limit at observed durations.
+export const CURATOR_RETRY_DELAY_MS = 15_000;
+
+export function workersAiCurator(
+  ai: Env["AI"], opts: { retryDelayMs?: number } = {},
+): Curator {
+  const retryDelayMs = opts.retryDelayMs ?? CURATOR_RETRY_DELAY_MS;
   return {
     async curate(candidates, isoDate) {
       const prompt = buildPrompt(candidates, isoDate);
@@ -439,15 +453,28 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
       const runAi = (role: string, model: string, content: string, maxTokens: number) =>
         runner.run(role, model, content, maxTokens);
       for (const model of AI_MODELS) {
-        const call = async (content: string): Promise<Find[]> => {
-          const out = await runAi("curator", model, content, CURATOR_MAX_TOKENS);
+        const call = async (
+          content: string, retryProviderError = false,
+        ): Promise<Find[]> => {
+          let out: unknown;
+          try {
+            out = await runAi("curator", model, content, CURATOR_MAX_TOKENS);
+          } catch (err) {
+            if (!retryProviderError || isAllocationError(err) ||
+                err instanceof InvalidAiOutputError) throw err;
+            failures.push(model + " (attempt 1): " +
+              String((err as Error)?.message || err).slice(0, 200));
+            await new Promise((r) => setTimeout(r, retryDelayMs));
+            out = await runAi("curator", model, content, CURATOR_MAX_TOKENS);
+          }
           return validate(out, candidates);
         };
         try {
           // Empty/invalid output falls through to the next model
           // (fallback only on invalid Gemma output); the repair pass is
-          // only for usable-but-unbalanced sets.
-          let finds: Find[] | null = await call(prompt);
+          // only for usable-but-unbalanced sets. A provider error on
+          // the initial call retries once (see CURATOR_RETRY_DELAY_MS).
+          let finds: Find[] | null = await call(prompt, true);
           // At most ONE repair pass (neuron budget), only for
           // composition problems — never to chase a count. Keep
           // whichever attempt has fewer issues; ties keep larger.
@@ -553,6 +580,12 @@ export function workersAiCurator(ai: Env["AI"]): Curator {
             return {
               finds: backfillFinds(finds, candidates), model,
               review: review.slice(0, 800),
+              // Failover reason, health/status only: why an earlier
+              // model (or first attempt) did not curate. Discarding
+              // this made the 29/30 Dec Gemma failures undiagnosable
+              // from run metadata.
+              ...(failures.length
+                ? { failover: failures.join(" | ").slice(0, 500) } : {}),
               usage: {
                 calls: runner.calls,
                 totalEstNeurons: runner.totalEstNeurons(),

@@ -124,6 +124,7 @@ export interface RefreshStatus {
   pick?: string;
   model?: string;
   review?: string; // reviewer verdict summary, status only, never rendered
+  failover?: string; // why an earlier curator model/attempt failed, /health only
   error?: string; // raw detail for /health only, never on /status
   // The drop left serving after this run, so a failed morning still
   // records exactly what stayed live.
@@ -157,7 +158,7 @@ export interface AiCallEstimate {
 
 export interface Curator {
   curate(candidates: Candidate[], isoDate: string): Promise<{
-    finds: Find[]; model: string; review?: string;
+    finds: Find[]; model: string; review?: string; failover?: string;
     usage?: { calls: AiCallEstimate[]; totalEstNeurons: number };
   }>;
 }

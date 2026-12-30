@@ -19,7 +19,7 @@ export const RESULT_LABELS: Record<RefreshStatus["result"], string> = {
 };
 
 // Plain-language detail for one run. Built only from structured
-// fields; `error` and `review` are deliberately never read here.
+// fields; `error`, `review` and `failover` are never read here.
 export function runDetail(run: RefreshStatus): string {
   switch (run.result) {
     case "published": {

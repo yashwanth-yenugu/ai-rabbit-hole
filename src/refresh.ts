@@ -206,8 +206,9 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
               : " gathered"));
         }
         status.stage = "curate";
-        const { finds, model, review, usage } =
+        const { finds, model, review, failover, usage } =
           await deps.curator.curate(gathered.candidates, today);
+        if (failover) status.failover = failover;
         if (usage) {
           status.estNeurons = usage.totalEstNeurons;
           status.aiCalls = usage.calls.length;

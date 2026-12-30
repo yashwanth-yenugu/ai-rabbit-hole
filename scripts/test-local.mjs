@@ -100,6 +100,42 @@ const fixedClock = () => new Date("2026-12-24T04:00:00Z"); // 09:30 IST
   assertEq(calls === 2 && model.includes("gpt-oss-120b"), "fallback only after invalid Gemma output");
   assertEq(finds.length >= 8 && finds.length <= 18 && finds[0].featured, "validation filters invented finds");
 }
+// Provider-error retry (30 Dec 2026): Gemma failed before
+// inference in production two mornings running (0 tokens) while
+// the same prompt succeeded via REST — capacity, not invalid
+// output. One retry on provider error; invalid output still falls
+// straight through (asserted above); failover reason is recorded.
+{
+  const candidates = fakeCandidates(15);
+  const finds = candidates.slice(0, 10).map((c, i) => ({
+    category: ["Skill", "Plugin", "Fun", "Dev tool"][i % 4], title: c.title,
+    hook: "h", why: "w", tryThis: "t", source: c.source, url: c.url }));
+  let gemmaCalls = 0;
+  const ai = { run: async (model, input) => {
+    if (input.messages[0].content.includes("You are the editor reviewing"))
+      return { response: { verdict: "Clean.", issues: [], dropIssues: [] } };
+    if (model.includes("gemma-4")) {
+      gemmaCalls++;
+      if (gemmaCalls === 1) throw new Error("503 capacity unavailable");
+    }
+    return { response: { finds } };
+  } };
+  const out = await workersAiCurator(ai, { retryDelayMs: 0 }).curate(candidates, "2026-12-30");
+  assertEq(out.model.includes("gemma-4") && gemmaCalls === 2,
+    "provider error retries primary once before fallback");
+  assertEq(out.failover && out.failover.includes("503 capacity"),
+    "failover reason recorded after retry success");
+  // Both attempts fail: fallback curates, reason still recorded.
+  const ai2 = { run: async (model, input) => {
+    if (input.messages[0].content.includes("You are the editor reviewing"))
+      return { response: { verdict: "Clean.", issues: [], dropIssues: [] } };
+    if (model.includes("gemma-4")) throw new Error("503 capacity unavailable");
+    return { response: { finds } };
+  } };
+  const out2 = await workersAiCurator(ai2, { retryDelayMs: 0 }).curate(candidates, "2026-12-30");
+  assertEq(out2.model.includes("gpt-oss-120b") && out2.failover.includes("attempt 1"),
+    "double provider failure falls back with reason recorded");
+}
 // Gemma/GPT-OSS OpenAI-style choices response parses (thinking-off
 // extras are sent per model — thinking-on timed out in preview,
 // quality-max via rich prompt + review rounds, 28 Dec 2026).

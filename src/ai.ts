@@ -16,6 +16,17 @@ import type { AiCallEstimate, Env } from "./types";
 
 export type { AiCallEstimate };
 
+// The provider answered but the content was empty/non-JSON. Kept
+// distinct from a provider error (ai.run itself threw — capacity,
+// network) because callers treat them differently: invalid output
+// falls through to the next model, a provider error may retry.
+export class InvalidAiOutputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidAiOutputError";
+  }
+}
+
 // Parse a Workers AI response into the JSON value the model
 // returned. Throws on empty/non-JSON output so callers can fall
 // back to the next model.
@@ -79,7 +90,12 @@ export function createAiRunner(ai: Env["AI"]): AiRunner {
         if (o.usage.completion_tokens) est.estOutputTokens = o.usage.completion_tokens;
       }
       calls.push({ ...est, role });
-      return parseAiResponse(out);
+      try {
+        return parseAiResponse(out);
+      } catch (err) {
+        throw new InvalidAiOutputError(
+          String((err as Error)?.message || err).slice(0, 200));
+      }
     },
   };
 }
