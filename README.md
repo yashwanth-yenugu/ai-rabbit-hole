@@ -153,8 +153,9 @@ KV read however many mornings accumulate.
 Routes: `/` (page), `/drops` (archive index + search),
 `/drops/YYYY-MM-DD` (drop permalink), `/saved` (saved finds,
 browser-local), `/status` (pipeline status), `/feed.xml` (Atom),
-`/api/finds` (JSON), `/api/status` (JSON), `/health` (JSON),
-www -> apex 301.
+`/og.png` (1200x630 social card image; every page's `og:image` /
+`twitter:image`), `/api/finds` (JSON), `/api/status` (JSON),
+`/health` (JSON), www -> apex 301.
 
 ## Workers AI neuron budget (free allocation, no paid plan)
 
@@ -284,6 +285,8 @@ src/status.ts    public pipeline status: sanitised run view, honest
                  headline derivation
 src/feed.ts      Atom feed builder: one entry per published drop,
                  XML escaping, safe links, ETag
+src/og-image.ts  social card tile (1200x630 PNG) embedded as base64,
+                 served at /og.png; no static-assets pipeline
 src/search.ts    archive search: keyword + category/source filters
                  over flattened published finds, facet counts
 src/bookmarks.ts saved-finds slice: button markup, styles, client

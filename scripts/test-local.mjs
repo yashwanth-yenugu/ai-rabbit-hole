@@ -1404,6 +1404,29 @@ assert(html.includes('<link rel="alternate" type="application/atom+xml"')
   && html.includes('href="https://futurevest.online/feed.xml">')
   && html.includes('href="/feed.xml">Atom feed</a>'),
   "home head autodiscovers the feed and footer links to it");
+// OG / Twitter card image: head tags on the page, exact tile bytes
+// at /og.png (1200x630 PNG, pinned size), conditional 304.
+assert(html.includes('<meta property="og:image" content="https://futurevest.online/og.png">')
+  && html.includes('<meta property="og:image:width" content="1200">')
+  && html.includes('<meta property="og:image:height" content="630">')
+  && html.includes('<meta property="og:image:type" content="image/png">')
+  && html.includes('<meta name="twitter:card" content="summary_large_image">')
+  && html.includes('<meta name="twitter:image" content="https://futurevest.online/og.png">'),
+  "home head carries og:image and twitter card tags");
+const ogRes = await worker.fetch(new Request("https://futurevest.online/og.png"), env);
+const ogBytes = new Uint8Array(await ogRes.arrayBuffer());
+const ogView = new DataView(ogBytes.buffer, ogBytes.byteOffset, ogBytes.byteLength);
+assert(ogRes.status === 200
+  && ogRes.headers.get("content-type") === "image/png"
+  && ogRes.headers.get("etag")
+  && ogBytes.length === 88663
+  && ogBytes[0] === 0x89 && ogBytes[1] === 0x50 && ogBytes[2] === 0x4e && ogBytes[3] === 0x47
+  && ogView.getUint32(16) === 1200 && ogView.getUint32(20) === 630,
+  "og.png serves the exact 1200x630 tile with cache and etag headers");
+const ogCached = await worker.fetch(new Request("https://futurevest.online/og.png",
+  { headers: { "if-none-match": ogRes.headers.get("etag") } }), env);
+assert(ogCached.status === 304 && (await ogCached.text()) === "",
+  "conditional og.png request gets a 304");
 // Archive search + saved routes against the published drop.
 const searchRes = await worker.fetch(
   new Request("https://futurevest.online/drops?category=" + encodeURIComponent(drop.finds[0].category)), env);

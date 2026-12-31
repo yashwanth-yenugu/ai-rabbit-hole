@@ -19,6 +19,7 @@ import { previewCuration } from "./preview";
 import { SCHEDULE_DESCRIPTION } from "./dates";
 import { currentDrop, kvStore } from "./store";
 import { currentTrial, maybeRefreshTrial } from "./trial";
+import { OG_IMAGE_ETAG, ogImageBytes } from "./og-image";
 import type { Env } from "./types";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -181,6 +182,22 @@ app.get("/feed.xml", async (c) => {
     return c.body(null, 304);
   }
   return c.body(body);
+});
+
+// Social card image: the Bleed-designed tile every page's og:image
+// and twitter:image point at (embedded in og-image.ts). It changes
+// only on deploy, so cache it for a week; the ETag is the PNG's
+// sha256, so a replaced tile revalidates cleanly after that.
+app.get("/og.png", (c) => {
+  c.header("content-type", "image/png");
+  c.header("cache-control", "public, max-age=604800");
+  c.header("etag", OG_IMAGE_ETAG);
+  c.header("x-content-type-options", "nosniff");
+  const ifNoneMatch = c.req.header("if-none-match");
+  if (ifNoneMatch && ifNoneMatch.split(",").map((v) => v.trim()).includes(OG_IMAGE_ETAG)) {
+    return c.body(null, 304);
+  }
+  return c.body(ogImageBytes());
 });
 
 // Local-only curation dry run: proves today's gathering/selection/

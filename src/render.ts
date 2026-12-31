@@ -15,6 +15,7 @@ import type { ArchiveSearch } from "./search";
 import { istToday } from "./dates";
 import { formatIst, type PipelineStatus } from "./status";
 import { BOOKMARK_SCRIPT, BOOKMARK_STYLES, saveButton } from "./bookmarks";
+import { OG_IMAGE_ALT, OG_IMAGE_URL } from "./og-image";
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -702,6 +703,16 @@ function shell(opts: {
 <meta property="og:description" content="${esc(opts.ogDescription ?? opts.description)}">
 <meta property="og:type" content="website">
 <meta property="og:url" content="${esc(opts.canonical)}">
+<meta property="og:image" content="${OG_IMAGE_URL}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:alt" content="${esc(OG_IMAGE_ALT)}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${esc(opts.ogTitle ?? opts.title)}">
+<meta name="twitter:description" content="${esc(opts.ogDescription ?? opts.description)}">
+<meta name="twitter:image" content="${OG_IMAGE_URL}">
+<meta name="twitter:image:alt" content="${esc(OG_IMAGE_ALT)}">
 <link rel="canonical" href="${esc(opts.canonical)}">
 <link rel="alternate" type="application/atom+xml" title="Future Vest — The AI Rabbit Hole (daily drop)" href="https://futurevest.online/feed.xml">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='32' y='44' font-family='sans-serif' font-size='36' font-weight='700' fill='white' text-anchor='middle'%3EF%3C/text%3E%3C/svg%3E">
