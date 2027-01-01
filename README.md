@@ -49,6 +49,12 @@ and stores the drop in the `RABBIT_HOLE` KV namespace
 (`drop:latest`, dated archives, `status:last-run`, `status:runs`). The page serves
 the KV drop; the seed drop in `src/seed.ts` is only a fallback so
 the page never goes blank. `/health` reports the drop and last run.
+Cross-day dedupe: a find never repeats within 30 days of being
+published, and a Start-here pick never repeats within 90 days
+(it can return as an ordinary find after 30; the featured slot is
+demoted deterministically in `src/refresh.ts`). If a thin morning
+cannot field 12 candidates under full exclusion, the window
+relaxes oldest-first rather than failing the drop.
 
 The Worker is fully autonomous: no agent, CMS or manual publish
 step. If a run fails, the previous drop stays up and `/health`

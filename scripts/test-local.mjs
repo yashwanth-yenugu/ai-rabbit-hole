@@ -27,7 +27,6 @@ const fakeStore = () => {
       : []),
     recent: async (limit) => (drop ? [drop].slice(0, limit) : []),
     searchIndex: async () => (drop ? drop.finds.map((find) => ({ isoDate: drop.isoDate, date: drop.date, find })) : []),
-    recentUrls: async () => new Set(),
     publish: async (d) => { drop = d; },
     recordStatus: async (s) => { status = s; runs.unshift(s); },
     lastStatus: async () => status,
@@ -339,15 +338,59 @@ import { compositionIssues, backfillFinds, MIN_FINDS, MAX_FINDS, capsFor } from 
                 mk("other/thing", "https://github.com/other/thing", "github.com")];
   assertEq(isNearDuplicate(pair[0], pair[1]), "companion kit is near-duplicate");
   assertEq(selectCandidates(pair, new Set()).length === 2, "cluster keeps one of near-dupes");
-  // Refresh-level cross-day exclusion through the store seam.
+  // Refresh-level cross-day exclusion through the store seam:
+  // c0 published 9 days before the fixed clock (24 Dec) — outside
+  // the old 7-day window, inside the 30-day one — still excluded.
   const store = fakeStore();
-  store.recentUrls = async () => new Set(["https://example.com/c0", "https://example.com/c1"]);
+  const entry = (isoDate, url, featured) => ({ isoDate, date: isoDate,
+    find: { category: "Dev tool", title: url, hook: "h", why: "w",
+      tryThis: "t", source: "example.com", url, ...(featured ? { featured: true } : {}) } });
+  store.searchIndex = async () => [
+    entry("2026-12-15", "https://example.com/c0"),
+    entry("2026-12-23", "https://example.com/c1"),
+  ];
   let seenByCurator = [];
   const run = createRefresher({ sources: [{ name: "up", gather: async () => fakeCandidates(15) }],
     curator: { curate: async (cands) => { seenByCurator = cands; return okCurator.curate(cands); } },
     store, clock: fixedClock });
   await run();
-  assertEq(!seenByCurator.some((c) => c.url.endsWith("/c0") || c.url.endsWith("/c1")), "refresh excludes recent drop URLs");
+  assertEq(!seenByCurator.some((c) => c.url.endsWith("/c0") || c.url.endsWith("/c1")), "refresh excludes URLs published within 30 days");
+  // Dedupe windows (1 Jan 2027): 30-day find exclusion, 90-day
+  // featured exclusion, thin-pool relaxation oldest-first.
+  const { historyFromEntries, selectWithRelaxation, demoteRepeatFeatured } =
+    await import("../src/refresh.ts");
+  const hist = historyFromEntries([
+    entry("2026-12-24", "https://github.com/Bndrwe/bob", true), // 8d before 1 Jan
+    entry("2026-11-20", "https://example.com/old-pick", true),  // 42d: featured only
+    entry("2026-09-01", "https://example.com/ancient", true),   // >90d: neither
+    entry("2027-01-01", "https://example.com/today", true),     // today never excludes
+  ], "2027-01-01");
+  assertEq(hist.recent.has("github.com/bndrwe/bob"), "8-day-old find inside 30-day exclusion");
+  assertEq(!hist.recent.has("example.com/old-pick"), "42-day-old find outside 30-day exclusion");
+  assertEq(hist.featured.has("example.com/old-pick"), "42-day-old pick inside 90-day featured exclusion");
+  assertEq(!hist.featured.has("example.com/ancient") && !hist.recent.has("example.com/today"),
+    "ancient pick and today's drop exclude nothing");
+  const mkFind = (url) => ({ category: "Dev tool", title: url, hook: "h", why: "w",
+    tryThis: "t", source: "example.com", url });
+  const demoted = demoteRepeatFeatured(
+    [mkFind("https://example.com/old-pick"), mkFind("https://example.com/fresh")], hist.featured);
+  assertEq(demoted[0].url.endsWith("/fresh") && demoted[0].featured && !demoted[1].featured,
+    "repeat Start-here demoted, fresh find featured");
+  assertEq(demoteRepeatFeatured([mkFind("https://example.com/fresh")], hist.featured)[0].url.endsWith("/fresh"),
+    "fresh pick untouched");
+  // Thin pool: 14 candidates, 10 published 20 days ago. Full
+  // exclusion leaves 4 (<12), relaxation to 14 days readmits the
+  // 20-day repeats rather than failing the drop.
+  const thin = fakeCandidates(14, "t");
+  const thinHist = historyFromEntries(
+    thin.slice(0, 10).map((c) => entry("2026-12-12", c.url)), "2027-01-01");
+  const relaxed = selectWithRelaxation(thin, thinHist, "2027-01-01");
+  assertEq(relaxed.length >= 12, "thin pool relaxes oldest repeats instead of starving");
+  // Plentiful pool: no relaxation, 20-day repeat stays excluded.
+  const plenty = [...fakeCandidates(30, "p"), mk("x/y", "https://example.com/t0", "github.com")];
+  const plentySel = selectWithRelaxation(plenty, thinHist, "2027-01-01");
+  assertEq(!plentySel.some((c) => c.url === "https://example.com/t0"),
+    "plentiful pool keeps full 30-day exclusion");
   // Validate caps + Read guard + new filler.
   // Interleaved like production selectCandidates output.
   const cands = [gh[0], hn[0], hf[0], dev[0], gh[1], hn[1], gh[2], dev[1], gh[3], hn[2],

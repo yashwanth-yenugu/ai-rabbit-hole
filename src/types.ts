@@ -182,9 +182,9 @@ export interface DropStore {
   // pass (the /drops page needs both; reading them separately
   // reconciled the archive twice).
   archiveSearch(): Promise<{ summaries: DropSummary[]; entries: ArchiveEntry[] }>;
-  // URLs published in the `days` drops before `todayIso` (cross-day
-  // dedupe: a find never repeats within a week).
-  recentUrls(todayIso: string, days: number): Promise<Set<string>>;
+  // Cross-day dedupe history derives from searchIndex() entries
+  // (30-day find exclusion, 90-day featured exclusion; see
+  // refresh.ts historyFromEntries).
   publish(drop: Drop): Promise<void>;
   recordStatus(status: RefreshStatus): Promise<void>;
   lastStatus(): Promise<RefreshStatus | null>;

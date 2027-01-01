@@ -357,19 +357,6 @@ export function kvStore(kv: Env["RABBIT_HOLE"]): DropStore {
       return (await archiveSearch()).entries;
     },
 
-    async recentUrls(todayIso, days) {
-      const urls = new Set<string>();
-      const base = new Date(todayIso + "T12:00:00Z").getTime();
-      const keys = Array.from({ length: days }, (_, i) =>
-        "drop:" + new Date(base - (i + 1) * 864e5).toISOString().slice(0, 10));
-      const raws = await Promise.all(keys.map((k) => kv.get(k).catch(() => null)));
-      for (const raw of raws) {
-        const drop = parseDrop(raw);
-        if (drop) for (const f of drop.finds) urls.add(f.url);
-      }
-      return urls;
-    },
-
     async publish(drop) {
       await kv.put("drop:latest", JSON.stringify(drop));
       await kv.put("drop:" + drop.isoDate, JSON.stringify(drop));

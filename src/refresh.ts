@@ -12,7 +12,8 @@ import { displayDate, istToday } from "./dates";
 import { productionSources } from "./sources";
 import { kvStore } from "./store";
 import type {
-  Candidate, CandidateSource, Curator, DropStore, Env, RefreshStatus,
+  ArchiveEntry, Candidate, CandidateSource, Curator, DropStore, Env,
+  Find, RefreshStatus,
 } from "./types";
 
 export interface RefreshDeps {
@@ -113,6 +114,86 @@ export function selectCandidates(
   return selected;
 }
 
+// Cross-day dedupe windows (widened 1 Jan 2027: the 7-day window
+// let Bndrwe/bob repeat as Start-here on 23/24 Dec and again 1 Jan,
+// and skyphone/artex-arsenal-kit repeated the same span). A find
+// never repeats within 30 days; a Start-here pick never repeats
+// within 90 days — it may reappear as an ordinary find after 30,
+// but the featured slot is demoted deterministically below. The
+// candidate pool (~86 gathered, 48 selected) is mostly fresh
+// (GitHub 14-day window, HN 48h), so 30 days does not starve it;
+// if a thin morning still cannot field 12 candidates, exclusion
+// relaxes oldest-first rather than failing the drop.
+export const DEDUPE_DAYS = 30;
+export const FEATURED_DEDUPE_DAYS = 90;
+const MIN_CANDIDATES = 12;
+
+export interface PublishHistory {
+  // Normalised URL -> most recent IST date it was published,
+  // within DEDUPE_DAYS before today.
+  recent: Map<string, string>;
+  // Normalised URLs featured (Start-here) within
+  // FEATURED_DEDUPE_DAYS before today.
+  featured: Set<string>;
+}
+
+const ageDays = (todayIso: string, isoDate: string): number =>
+  Math.round((Date.parse(todayIso + "T12:00:00Z") -
+    Date.parse(isoDate + "T12:00:00Z")) / 864e5);
+
+export function historyFromEntries(
+  entries: ArchiveEntry[], todayIso: string,
+): PublishHistory {
+  const recent = new Map<string, string>();
+  const featured = new Set<string>();
+  for (const e of entries) {
+    const age = ageDays(todayIso, e.isoDate);
+    if (age <= 0) continue; // today/future never excludes itself
+    const url = normalizeUrl(e.find.url);
+    if (age <= DEDUPE_DAYS) {
+      const prev = recent.get(url);
+      if (!prev || e.isoDate > prev) recent.set(url, e.isoDate);
+    }
+    if (e.find.featured && age <= FEATURED_DEDUPE_DAYS) featured.add(url);
+  }
+  return { recent, featured };
+}
+
+// Selection with graceful relaxation: full 30-day exclusion first;
+// only if that leaves fewer than MIN_CANDIDATES does the window
+// shrink (oldest repeats readmitted first), so a thin pool degrades
+// to fresher repeats instead of no drop.
+export function selectWithRelaxation(
+  all: Candidate[], history: PublishHistory, todayIso: string,
+): Candidate[] {
+  let best: Candidate[] = [];
+  for (const window of [DEDUPE_DAYS, 21, 14, 7, 0]) {
+    const exclude = new Set<string>();
+    for (const [url, isoDate] of history.recent)
+      if (ageDays(todayIso, isoDate) <= window) exclude.add(url);
+    const selected = selectCandidates(all, exclude);
+    if (selected.length > best.length) best = selected;
+    if (selected.length >= MIN_CANDIDATES) return selected;
+  }
+  return best;
+}
+
+// Featured-repeat guard: if the curator's pick was Start-here
+// within FEATURED_DEDUPE_DAYS, the strongest non-repeat find takes
+// the slot; the repeat stays as an ordinary find. Only when every
+// find is a repeat pick does the original order stand.
+export function demoteRepeatFeatured(
+  finds: Find[], featured: Set<string>,
+): Find[] {
+  if (!finds.length || !featured.has(normalizeUrl(finds[0].url)))
+    return finds;
+  const i = finds.findIndex((f) => !featured.has(normalizeUrl(f.url)));
+  if (i <= 0) return finds;
+  const out = [finds[i], ...finds.slice(0, i), ...finds.slice(i + 1)];
+  out.forEach((f, j) => { f.featured = j === 0; });
+  return out;
+}
+
 interface GatherResult {
   candidates: Candidate[];
   gathered: number; // before dedupe/selection caps
@@ -121,7 +202,8 @@ interface GatherResult {
 }
 
 async function gatherCandidates(
-  sources: CandidateSource[], now: Date, excludeUrls: Set<string>,
+  sources: CandidateSource[], now: Date, history: PublishHistory,
+  todayIso: string,
 ): Promise<GatherResult> {
   const settled = await Promise.allSettled(sources.map((s) => s.gather(now)));
   const all: Candidate[] = [];
@@ -133,7 +215,7 @@ async function gatherCandidates(
     }
     all.push(...r.value);
   }
-  const candidates = selectCandidates(all, excludeUrls);
+  const candidates = selectWithRelaxation(all, history, todayIso);
   // No throw here: the caller records the counts in the run record
   // first, then fails the run — a gather failure still shows how
   // far it got on /status.
@@ -194,20 +276,23 @@ export function createRefresher(deps: RefreshDeps): () => Promise<RefreshStatus>
         status.result = "awaiting-ai-binding";
       } else {
         status.stage = "gather";
-        const recent = await deps.store.recentUrls(today, 7).catch(() => new Set<string>());
-        const gathered = await gatherCandidates(deps.sources, now, recent);
+        const history = historyFromEntries(
+          await deps.store.searchIndex().catch(() => []), today);
+        const gathered = await gatherCandidates(deps.sources, now, history, today);
         status.candidatesGathered = gathered.gathered;
         status.candidatesSelected = gathered.candidates.length;
         status.sourcesFailed = gathered.sourcesFailed;
-        if (gathered.candidates.length < 12) {
+        if (gathered.candidates.length < MIN_CANDIDATES) {
           throw new Error("only " + gathered.candidates.length + " candidates" +
             (gathered.sourceErrors.length
               ? "; source errors: " + gathered.sourceErrors.join(" | ")
               : " gathered"));
         }
         status.stage = "curate";
-        const { finds, model, review, failover, usage } =
+        const curated =
           await deps.curator.curate(gathered.candidates, today);
+        const { model, review, failover, usage } = curated;
+        const finds = demoteRepeatFeatured(curated.finds, history.featured);
         if (failover) status.failover = failover;
         if (usage) {
           status.estNeurons = usage.totalEstNeurons;
