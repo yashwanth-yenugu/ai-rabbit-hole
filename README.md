@@ -150,11 +150,30 @@ maintained on publish once warm, reconciled against the archive
 day set and rebuilt from the drops on mismatch), so it stays one
 KV read however many mornings accumulate.
 
+**JSON API + remote MCP (1 Jan 2027).** The drops as clean,
+versioned JSON for other tools and agents: `GET /api/latest.json`
+(the currently served drop — same fallback as the page, so a
+failed morning serves yesterday's drop here too) and
+`GET /api/drops/YYYY-MM-DD.json` (404 JSON for absent days), both
+CORS-open and edge-cached, shaped
+`{version, date, count, start_here, items[]}` with each item's
+title, url, source, category, summary, why, try_it,
+install_command (null when none — never invented) and metadata.
+`POST /mcp` is a stateless, read-only remote MCP endpoint
+(Streamable HTTP / JSON-RPC 2.0; other methods 405) with three
+tools — `get_latest_drop`, `get_drop_by_date`, `search_drops`
+(keyword + optional category/source, limit capped at 50) — over
+the same serializer and search index. Public data, no auth;
+inputs are validated and bounded before they touch KV. The
+footer carries a one-line connect note with a copyable client
+config: `{"mcpServers":{"futurevest":{"url":"https://futurevest.online/mcp"}}}`.
+
 Routes: `/` (page), `/drops` (archive index + search),
 `/drops/YYYY-MM-DD` (drop permalink), `/saved` (saved finds,
 browser-local), `/status` (pipeline status), `/feed.xml` (Atom),
 `/og.png` (1200x630 social card image; every page's `og:image` /
-`twitter:image`), `/api/finds` (JSON), `/api/status` (JSON),
+`twitter:image`), `/api/latest.json`, `/api/drops/YYYY-MM-DD.json`,
+`/mcp` (read-only MCP), `/api/finds` (JSON), `/api/status` (JSON),
 `/health` (JSON), www -> apex 301.
 
 ## Workers AI neuron budget (free allocation, no paid plan)
@@ -289,6 +308,10 @@ src/og-image.ts  social card tile (1200x630 PNG) embedded as base64,
                  served at /og.png; no static-assets pipeline
 src/search.ts    archive search: keyword + category/source filters
                  over flattened published finds, facet counts
+src/api.ts       public JSON serializer (versioned drop shape)
+                 shared by the API routes and MCP tools
+src/mcp.ts       stateless read-only MCP handler: JSON-RPC
+                 lifecycle, three tools, strict validation
 src/bookmarks.ts saved-finds slice: button markup, styles, client
                  behaviour; pure row logic tested and embedded
 src/render.ts    server-rendered public pages sharing one shell,

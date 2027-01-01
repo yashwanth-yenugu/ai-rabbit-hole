@@ -396,6 +396,8 @@ section.how .intro { max-width: 720px; margin: 0 0 32px; font-size: 17px; }
 
 footer { padding: 28px 0 36px; color: var(--muted); font-size: 14px; }
 footer p { margin: 0; }
+footer .connect { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+footer .connect code { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; font-size: 12.5px; overflow-wrap: anywhere; }
 
 @media (max-width: 980px) {
   .layout { grid-template-columns: minmax(0, 1fr); gap: 28px; }
@@ -584,9 +586,10 @@ const CLIENT_SCRIPT = `
       try { ok = document.execCommand("copy"); } catch { ok = false; }
       ta.remove();
     }
+    const label = b.dataset.label || (b.dataset.label = b.textContent);
     b.textContent = ok ? "Copied ✓" : "Copy failed";
     b.classList.toggle("copied", ok);
-    setTimeout(() => { b.textContent = "Copy"; b.classList.remove("copied"); }, 2000);
+    setTimeout(() => { b.textContent = label; b.classList.remove("copied"); }, 2000);
   }));
 
 ${BOOKMARK_SCRIPT}
@@ -737,6 +740,7 @@ ${opts.body}
 <footer>
   <div class="wrap">
     <p>Future Vest — a side-project lab. Finds link to their sources; counts are as reported on the drop date. <a href="/saved">Saved finds</a> · <a href="/status">Pipeline status</a> · <a href="/feed.xml">Atom feed</a></p>
+    <p class="connect">Connect via API / MCP: <a href="/api/latest.json">/api/latest.json</a> · <code>https://futurevest.online/mcp</code> <button type="button" class="copy-btn" data-copy="${esc('{"mcpServers":{"futurevest":{"url":"https://futurevest.online/mcp"}}}')}" aria-label="Copy MCP client config">Copy config</button></p>
   </div>
 </footer>
 

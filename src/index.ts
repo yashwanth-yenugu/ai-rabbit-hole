@@ -17,6 +17,8 @@ import { FEED_LIMIT, atomFeed, feedEtag } from "./feed";
 import { refresh } from "./refresh";
 import { previewCuration } from "./preview";
 import { SCHEDULE_DESCRIPTION } from "./dates";
+import { serializeDrop } from "./api";
+import { handleMcpMessage } from "./mcp";
 import { currentDrop, kvStore } from "./store";
 import { currentTrial, maybeRefreshTrial } from "./trial";
 import { OG_IMAGE_ETAG, ogImageBytes } from "./og-image";
@@ -63,6 +65,81 @@ app.get("/api/finds", async (c) => {
   c.header("access-control-allow-origin", "*");
   c.header("cache-control", "public, max-age=3600");
   return c.json({ drop: drop.date, isoDate: drop.isoDate, finds: drop.finds });
+});
+
+// Public read-only JSON API + remote MCP (1 Jan 2027): the drops
+// as versioned JSON for other tools and agents. Latest reuses
+// currentDrop(), so the fallback matches the page exactly — if a
+// morning run fails, yesterday's drop is what the API serves too.
+function apiHeaders(c: Context<{ Bindings: Env }>, cache: string): void {
+  c.header("content-type", "application/json; charset=utf-8");
+  c.header("access-control-allow-origin", "*");
+  c.header("cache-control", cache);
+  c.header("x-content-type-options", "nosniff");
+}
+
+app.get("/api/latest.json", async (c) => {
+  const drop = await currentDrop(c.env);
+  apiHeaders(c, "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
+  return c.body(JSON.stringify(serializeDrop(drop)));
+});
+
+app.get("/api/drops/:file", async (c) => {
+  const match = /^(\d{4}-\d{2}-\d{2})\.json$/.exec(c.req.param("file"));
+  const isoDate = match && isValidIsoDate(match[1]) ? match[1] : null;
+  const drop = isoDate ? await kvStore(c.env.RABBIT_HOLE).byDate(isoDate) : null;
+  if (!drop) {
+    apiHeaders(c, "public, max-age=300");
+    return c.body(JSON.stringify({
+      error: isoDate
+        ? `No drop was published on ${isoDate}. Mornings that fail leave the previous drop up instead, so some dates are absent.`
+        : "Drop links look like /api/drops/2026-12-24.json — a date, nothing else.",
+    }), 404);
+  }
+  // A published drop never changes: cache it hard at the edge.
+  apiHeaders(c, "public, max-age=86400, s-maxage=604800, immutable");
+  return c.body(JSON.stringify(serializeDrop(drop)));
+});
+
+// Stateless read-only MCP over Streamable HTTP: one JSON-RPC
+// message per POST, JSON back, no sessions and no server stream —
+// other methods answer 405 cleanly. Public data, no auth; the
+// tools only read (see mcp.ts for validation and bounds).
+const mcpDeps = (env: Env) => ({
+  latest: () => currentDrop(env),
+  byDate: (isoDate: string) => kvStore(env.RABBIT_HOLE).byDate(isoDate),
+  searchIndex: () => kvStore(env.RABBIT_HOLE).searchIndex(),
+});
+
+app.options("/mcp", (c) => {
+  c.header("access-control-allow-origin", "*");
+  c.header("access-control-allow-methods", "POST, OPTIONS");
+  c.header("access-control-allow-headers", "content-type, mcp-protocol-version, mcp-session-id");
+  return c.body(null, 204);
+});
+
+app.post("/mcp", async (c) => {
+  apiHeaders(c, "no-store");
+  const length = Number(c.req.header("content-length") ?? 0);
+  if (length > 65536) {
+    return c.body(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request too large" } }), 413);
+  }
+  let msg: unknown;
+  try { msg = await c.req.json(); } catch {
+    return c.body(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }), 400);
+  }
+  const response = await handleMcpMessage(mcpDeps(c.env), msg);
+  if (response === null) return c.body(null, 202); // notification: accepted, no reply
+  return c.body(JSON.stringify(response));
+});
+
+app.all("/mcp", (c) => {
+  apiHeaders(c, "no-store");
+  c.header("allow", "POST, OPTIONS");
+  return c.body(JSON.stringify({
+    jsonrpc: "2.0", id: null,
+    error: { code: -32000, message: "Method not allowed: this MCP endpoint is stateless — POST JSON-RPC messages to /mcp" },
+  }), 405);
 });
 
 // Every public page carries the same cache/security headers. A

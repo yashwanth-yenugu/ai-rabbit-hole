@@ -1557,4 +1557,99 @@ import { parseFind } from "../src/store.ts";
     "trial service: weekOf + neuron accounting recorded");
   assertEq((await svc.maybeRefresh()) === "fresh", "trial service: fresh trial not regenerated");
 }
+// --- Public JSON API + MCP (1 Jan 2027) ---
+import { serializeDrop } from "../src/api.ts";
+import { handleMcpMessage } from "../src/mcp.ts";
+{
+  const drop = {
+    isoDate: "2026-12-31", date: "31 December 2026",
+    finds: [
+      { category: "Dev tool", featured: true, title: "acme/agent-kit", hook: "Agent toolkit.", why: "Fresh.", tryThis: "Run it.", source: "github.com", url: "https://github.com/acme/agent-kit", install: "npm i agent-kit", meta: { stars: 42, language: "TypeScript" } },
+      { category: "Read", title: "Agents, honestly", hook: "An essay.", why: "Sharp.", tryThis: "Read it.", source: "dev.to", url: "https://dev.to/x" },
+    ],
+  };
+  const api = serializeDrop(drop);
+  assertEq(api.version === 1 && api.date === "2026-12-31" && api.count === 2, "api serializer shape");
+  assertEq(api.start_here.title === "acme/agent-kit" && api.start_here.install_command === "npm i agent-kit"
+    && api.start_here.metadata.stars === 42 && api.start_here.summary === "Agent toolkit.", "api start_here + fields");
+  assertEq(api.items[1].install_command === null && api.items[1].featured === false, "api null install, never invented");
+
+  const deps = {
+    latest: async () => drop,
+    byDate: async (iso) => (iso === drop.isoDate ? drop : null),
+    searchIndex: async () => drop.finds.map((find) => ({ isoDate: drop.isoDate, date: drop.date, find })),
+  };
+  const rpc = (method, params, id = 1) => handleMcpMessage(deps, { jsonrpc: "2.0", id, method, params });
+
+  const init = await rpc("initialize", { protocolVersion: "2025-03-26" });
+  assertEq(init.result.protocolVersion === "2025-03-26" && init.result.serverInfo.name === "futurevest-rabbit-hole", "mcp initialize negotiates");
+  assertEq((await rpc("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion === "2025-03-26", "mcp initialize falls back");
+  assertEq(await handleMcpMessage(deps, { jsonrpc: "2.0", method: "notifications/initialized" }) === null, "mcp notification no reply");
+  assertEq((await rpc("ping")).result && true, "mcp ping");
+  const tools = (await rpc("tools/list")).result.tools.map((t) => t.name);
+  assertEq(JSON.stringify(tools) === JSON.stringify(["get_latest_drop", "get_drop_by_date", "search_drops"]), "mcp tools/list read-only trio");
+
+  const latest = await rpc("tools/call", { name: "get_latest_drop", arguments: {} });
+  assertEq(latest.result.structuredContent.count === 2 && JSON.parse(latest.result.content[0].text).date === "2026-12-31", "mcp get_latest_drop");
+  const byDate = await rpc("tools/call", { name: "get_drop_by_date", arguments: { date: "2026-12-31" } });
+  assertEq(byDate.result.structuredContent.start_here.title === "acme/agent-kit", "mcp get_drop_by_date");
+  const missing = await rpc("tools/call", { name: "get_drop_by_date", arguments: { date: "2026-12-25" } });
+  assertEq(missing.result.isError === true, "mcp missing date is tool error, not protocol error");
+  const search = await rpc("tools/call", { name: "search_drops", arguments: { query: "agent", limit: 1 } });
+  assertEq(search.result.structuredContent.total === 2 && search.result.structuredContent.count === 1
+    && search.result.structuredContent.items[0].drop_date === "2026-12-31", "mcp search_drops bounded + dated");
+  const filtered = await rpc("tools/call", { name: "search_drops", arguments: { query: "agent", category: "Read" } });
+  assertEq(filtered.result.structuredContent.total === 1, "mcp search category filter");
+
+  // Strict validation + safe errors.
+  assertEq((await rpc("tools/call", { name: "get_drop_by_date", arguments: { date: "31-12-2026" } })).error.code === -32602, "mcp bad date rejected");
+  assertEq((await rpc("tools/call", { name: "search_drops", arguments: { query: "x", limit: 999 } })).error.code === -32602, "mcp limit bounded");
+  assertEq((await rpc("tools/call", { name: "search_drops", arguments: {} })).error.code === -32602, "mcp query required");
+  assertEq((await rpc("tools/call", { name: "delete_everything", arguments: {} })).error.code === -32602, "mcp unknown tool rejected");
+  assertEq((await rpc("resources/list")).error.code === -32601, "mcp unknown method");
+  assertEq((await handleMcpMessage(deps, { nope: true })).error.code === -32600, "mcp invalid request");
+  assertEq((await handleMcpMessage(deps, "junk")).error.code === -32600, "mcp non-object rejected");
+
+  // Routes through the real Worker handler with seeded KV.
+  const kvData = new Map([
+    ["drop:latest", JSON.stringify(drop)],
+    ["drop:2026-12-31", JSON.stringify(drop)],
+  ]);
+  const env = {
+    RABBIT_HOLE: {
+      get: async (k) => kvData.get(k) ?? null,
+      put: async (k, v) => { kvData.set(k, v); },
+      list: async () => ({ keys: [...kvData.keys()].map((name) => ({ name })), list_complete: true }),
+    },
+    AI: { run: async () => { throw new Error("no AI in api tests"); } },
+  };
+  const req = (path, init) => worker.fetch(new Request("https://futurevest.online" + path, init), env, { waitUntil() {} });
+  const latestRes = await req("/api/latest.json");
+  const latestBody = await latestRes.json();
+  assertEq(latestRes.status === 200 && latestBody.count === 2
+    && latestRes.headers.get("access-control-allow-origin") === "*"
+    && (latestRes.headers.get("content-type") ?? "").includes("application/json")
+    && (latestRes.headers.get("cache-control") ?? "").includes("s-maxage"), "route /api/latest.json headers + body");
+  const datedRes = await req("/api/drops/2026-12-31.json");
+  assertEq(datedRes.status === 200 && (await datedRes.json()).date === "2026-12-31", "route /api/drops/:date.json");
+  const missingRes = await req("/api/drops/2026-12-25.json");
+  assertEq(missingRes.status === 404 && (await missingRes.json()).error.includes("2026-12-25"), "route dated 404 JSON");
+  assertEq((await req("/api/drops/junk.json")).status === 404, "route junk date 404 JSON");
+  const mcpGet = await req("/mcp");
+  assertEq(mcpGet.status === 405 && mcpGet.headers.get("allow") === "POST, OPTIONS", "route GET /mcp 405");
+  const mcpPost = await req("/mcp", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/list" }),
+  });
+  assertEq(mcpPost.status === 200 && (await mcpPost.json()).result.tools.length === 3, "route POST /mcp tools/list");
+  const mcpBad = await req("/mcp", { method: "POST", body: "not json" });
+  assertEq(mcpBad.status === 400 && (await mcpBad.json()).error.code === -32700, "route POST /mcp parse error");
+  const mcpNote = await req("/mcp", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+  });
+  assertEq(mcpNote.status === 202, "route POST /mcp notification 202");
+  const home = await (await req("/")).text();
+  assertEq(home.includes("/api/latest.json") && home.includes("futurevest.online/mcp") && home.includes("Copy config"), "footer connect note + copy config");
+}
 console.log("ALL LOCAL TESTS PASSED");
